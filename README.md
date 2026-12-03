@@ -4,6 +4,8 @@
 
 用 Go 写的一个类 Burp Suite 的发包 / 抓包工具。单个 exe，零依赖，界面在浏览器里操作。
 
+![GoBurp Repeater 界面](docs/screenshots/repeater.png)
+
 > 仅供授权范围内的安全测试与自有系统调试使用，详见文末[免责声明](#免责声明)。
 
 ## 快速开始
@@ -132,6 +134,8 @@ AAAA{{@file:978ac976}}A
 - 上游代理支持（如接 `127.0.0.1:7890`）
 - 所有流量自动进 History
 
+![Proxy 拦截：左边待处理请求，右边直接改包放行](docs/screenshots/proxy.png)
+
 ### 页签直达
 
 地址栏支持 `#repeater` / `#proxy` / `#history` / `#crypto` 这样的锚点，切换页签时地址栏会跟着变，可以直接收藏某一页。
@@ -139,6 +143,8 @@ AAAA{{@file:978ac976}}A
 ### 加解密 —— 编解码工具台
 
 顶部「加解密」页签，左边输入、右边输出，`Ctrl + Enter` 执行，支持 `⇄ 交换` 把结果回填到输入区继续套娃。
+
+![JWT 解析：Header / Payload / Signature 分段展开](docs/screenshots/crypto.png)
 
 **编码 / 解码**
 
@@ -191,6 +197,8 @@ AAAA{{@file:978ac976}}A
 - 按来源（Proxy / Repeater）、URL、状态码过滤
 - 点任意一条即带着响应回填到 Repeater
 
+![History：来源、方法、URL、状态码、长度、耗时一览](docs/screenshots/history.png)
+
 ## 抓 HTTPS 的配置
 
 1. Proxy 页点「一键安装到信任区」——把根证书装进当前用户的受信任根证书区（不需要管理员权限）
@@ -222,6 +230,7 @@ proxy.go     MITM 代理、拦截队列、请求转发
 ca.go        根证书生成与动态签发叶子证书
 store.go     历史记录存储
 web/         前端（原生 HTML + CSS + JS，无构建步骤，编译时内嵌进 exe）
+docs/        截图（README 用）
 run.bat      Windows：编译到 dist\ 并启动
 dist/        构建产物（已 gitignore，不提交）
 .github/     CI：推 tag 自动编译并挂到 Release
