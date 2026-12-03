@@ -35,7 +35,7 @@
 自己编译（需要 Go 1.26+，无第三方依赖，前端已 `go:embed` 进二进制）：
 
 ```bash
-git clone https://github.com/<你的用户名>/go-burp.git
+git clone https://github.com/funny-kill/GoBurp.git
 cd go-burp
 go build -trimpath -ldflags "-s -w" -o dist/GoBurp.exe .   # Windows
 go build -trimpath -ldflags "-s -w" -o dist/goburp .       # macOS / Linux
