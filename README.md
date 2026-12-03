@@ -4,7 +4,7 @@
 
 用 Go 写的一个类 Burp Suite 的发包 / 抓包工具。单个 exe，零依赖，界面在浏览器里操作。
 
-![GoBurp Repeater 界面](docs/screenshots/repeater.png)
+[![GoBurp Repeater 界面](docs/screenshots/repeater.png)](https://raw.githubusercontent.com/funny-kill/GoBurp/main/docs/screenshots/repeater.png)
 
 > 仅供授权范围内的安全测试与自有系统调试使用，详见文末[免责声明](#免责声明)。
 
@@ -134,7 +134,7 @@ AAAA{{@file:978ac976}}A
 - 上游代理支持（如接 `127.0.0.1:7890`）
 - 所有流量自动进 History
 
-![Proxy 拦截：左边待处理请求，右边直接改包放行](docs/screenshots/proxy.png)
+[![Proxy 拦截：左边待处理请求，右边直接改包放行](docs/screenshots/proxy.png)](https://raw.githubusercontent.com/funny-kill/GoBurp/main/docs/screenshots/proxy.png)
 
 ### 页签直达
 
@@ -144,7 +144,7 @@ AAAA{{@file:978ac976}}A
 
 顶部「加解密」页签，左边输入、右边输出，`Ctrl + Enter` 执行，支持 `⇄ 交换` 把结果回填到输入区继续套娃。
 
-![JWT 解析：Header / Payload / Signature 分段展开](docs/screenshots/crypto.png)
+[![JWT 解析：Header / Payload / Signature 分段展开](docs/screenshots/crypto.png)](https://raw.githubusercontent.com/funny-kill/GoBurp/main/docs/screenshots/crypto.png)
 
 **编码 / 解码**
 
@@ -197,7 +197,7 @@ AAAA{{@file:978ac976}}A
 - 按来源（Proxy / Repeater）、URL、状态码过滤
 - 点任意一条即带着响应回填到 Repeater
 
-![History：来源、方法、URL、状态码、长度、耗时一览](docs/screenshots/history.png)
+[![History：来源、方法、URL、状态码、长度、耗时一览](docs/screenshots/history.png)](https://raw.githubusercontent.com/funny-kill/GoBurp/main/docs/screenshots/history.png)
 
 ## 抓 HTTPS 的配置
 
