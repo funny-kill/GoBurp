@@ -7,6 +7,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# 推 tag 时要往 Release 挂产物，需要写权限
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
