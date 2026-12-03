@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GoBurp · 发包工具</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f0603a'/%3E%3Cpath d='M16 7l7 9-7 9-7-9z' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand"><span class="logo">◆</span><span>GoBurp</span></div>
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-tab="repeater">Repeater</button>
+    <button class="tab" data-tab="proxy">Proxy</button>
+    <button class="tab" data-tab="history">History</button>
+    <button class="tab" data-tab="crypto">加解密</button>
+  </nav>
+  <div class="topbar-right">
+    <span class="pill off" id="proxyPill"><i class="dot"></i><span id="proxyPillText">代理未启动</span></span>
+    <button class="icon-btn" id="themeBtn" title="切换主题">☾</button>
+  </div>
+</header>
+
+<main>
+
+  <!-- ============ Repeater ============ -->
+  <section class="panel active" id="panel-repeater">
+    <div class="pane" id="paneReq">
+      <div class="pane-head">
+        <span class="pane-title">请求报文</span>
+        <div class="pane-tools">
+          <select id="schemeSel" class="mini-select" title="报文中未指定完整 URL 时使用的协议">
+            <option value="https">https</option>
+            <option value="http">http</option>
+          </select>
+          <input id="connectTo" class="connect-input" placeholder="连接目标（可选）" title="填 IP:端口 时 TCP 连到这里，Host 头保持报文里的域名；留空则按 Host 解析。">
+          <button class="btn" id="btnFormat" title="把请求头整理为标准 CRLF 格式">整理</button>
+          <div class="menu-wrap">
+            <button class="btn" id="btnConvert" title="把当前请求包转换成其它格式">转换 ▾</button>
+            <div class="menu hidden" id="convertMenu">
+              <div class="menu-sec">请求体格式（源格式自动识别，可任意互转）</div>
+              <button data-to="json"><b>请求体 → JSON</b><span>自动识别表单 / XML / 查询串并美化</span></button>
+              <button data-to="form"><b>请求体 → 表单</b><span>任意格式转 a=1&amp;b=2</span></button>
+              <button data-to="query"><b>请求体 → URL 参数</b><span>任意格式转 query，方法改为 GET</span></button>
+              <button data-to="multipart"><b>请求体 → multipart</b><span>任意格式转表单上传格式，自动生成 boundary</span></button>
+              <button data-to="xml"><b>请求体 → XML</b><span>任意格式转缩进 XML</span></button>
+              <div class="menu-sec">导出</div>
+              <button data-to="packet"><b>整包 → JSON</b><span>method / url / headers / body 结构</span></button>
+              <button data-to="curl"><b>cURL 命令</b><span>复制到命令行重放</span></button>
+              <button data-to="python"><b>Python 代码</b><span>requests 脚本</span></button>
+              <button data-to="golang"><b>Go 代码</b><span>net/http 脚本</span></button>
+            </div>
+          </div>
+          <button class="btn" id="btnCollide" title="批量替换 Host 头发请求，对比响应差异">碰撞</button>
+          <button class="btn primary" id="btnSend">发送 <kbd>Ctrl+↵</kbd></button>
+        </div>
+      </div>
+      <div class="editor-wrap">
+        <textarea id="reqEditor" spellcheck="false" placeholder="在这里写原始请求报文，格式：&#10;&#10;GET /path HTTP/1.1&#10;Host: example.com&#10;User-Agent: Mozilla/5.0&#10;&#10;Ctrl + Enter 发送"></textarea>
+      </div>
+      <div class="pane-foot">
+        <input id="urlBox" class="url-box" placeholder="粘贴 URL 后回车，自动生成请求模板">
+        <span class="parse-info" id="parseInfo"></span>
+      </div>
+    </div>
+
+    <div class="splitter" id="splitter"></div>
+
+    <div class="pane" id="paneResp">
+      <div class="pane-head">
+        <span class="pane-title" id="respTitle">响应</span>
+        <div class="seg" id="respViews">
+          <button data-view="pretty" class="active">Pretty</button>
+          <button data-view="json">JSON</button>
+          <button data-view="raw">Raw</button>
+          <button data-view="hex">Hex</button>
+          <button data-view="headers">Headers</button>
+          <button data-view="render">Render</button>
+        </div>
+        <button class="icon-btn sm" id="btnCopyResp" title="复制当前视图内容">⧉</button>
+      </div>
+      <div class="resp-body">
+        <pre id="respView" class="resp-text">等待发送请求…</pre>
+        <div id="respJson" class="resp-json hidden"></div>
+        <div id="respHeaders" class="hidden"></div>
+        <iframe id="respFrame" class="resp-frame hidden" sandbox="allow-same-origin"></iframe>
+      </div>
+      <div class="pane-foot">
+        <span class="meta" id="respMeta"></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ Proxy ============ -->
+  <section class="panel" id="panel-proxy">
+    <div class="proxy-grid">
+      <div class="card">
+        <h3>代理设置</h3>
+        <div class="row">
+          <label class="lbl">监听端口</label>
+          <input id="proxyPort" type="number" value="8080" class="num">
+          <label class="chk"><input type="checkbox" id="proxyLan"> 允许局域网访问</label>
+        </div>
+        <div class="row">
+          <button class="btn primary" id="btnProxyToggle">启动代理</button>
+          <span class="meta" id="proxyAddr"></span>
+        </div>
+        <div class="divider"></div>
+        <label class="switch-row">
+          <span>拦截请求（Intercept）</span>
+          <input type="checkbox" id="interceptChk" class="switch">
+        </label>
+        <div class="row">
+          <label class="lbl">拦截关键字</label>
+          <input id="kwInput" class="wide" placeholder="留空=拦截全部，多个用英文逗号分隔，如 api.com,login">
+        </div>
+        <div class="row">
+          <label class="lbl">上游代理</label>
+          <input id="upstreamInput" class="wide" placeholder="可选，如 127.0.0.1:7890">
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>HTTPS 解密证书</h3>
+        <p class="hint">要抓 HTTPS，需让系统信任 GoBurp 的根证书。点下面的按钮即可装入当前用户的「受信任的根证书颁发机构」，装完重启浏览器。</p>
+        <div class="row">
+          <button class="btn primary" id="btnInstallCA">一键安装到信任区</button>
+          <button class="btn danger" id="btnUninstallCA">移除证书</button>
+        </div>
+        <div class="row">
+          <a class="btn" href="/api/ca.crt" download="goburp-ca.crt">下载 .crt</a>
+          <a class="btn" href="/api/ca/der" download="goburp-ca.cer">下载 .cer</a>
+          <button class="btn" id="btnOpenDir">打开数据目录</button>
+        </div>
+        <p class="hint mono" id="caPath"></p>
+        <details>
+          <summary>手动安装命令（可选）</summary>
+          <pre class="cmd">certutil -user -addstore -f Root "%USERPROFILE%\.goburp\goburp-ca.crt"</pre>
+        </details>
+        <div class="divider"></div>
+        <h3>浏览器代理配置</h3>
+        <p class="hint">推荐用 SwitchyOmega 或系统代理指向 <code id="proxyHint">127.0.0.1:8080</code>。抓完后记得关掉代理。</p>
+      </div>
+    </div>
+
+    <div class="intercept-area">
+      <div class="int-list-wrap">
+        <div class="pane-head">
+          <span class="pane-title">待处理请求 <span class="badge" id="pendCount">0</span></span>
+          <button class="btn" id="btnForwardAll">全部放行</button>
+        </div>
+        <div class="int-list" id="pendingList">
+          <div class="empty-tip">开启拦截后，经过代理的请求会出现在这里</div>
+        </div>
+      </div>
+      <div class="splitter" id="intSplitter" title="拖动调整宽度"></div>
+      <div class="int-edit">
+        <div class="pane-head">
+          <span class="pane-title">编辑并放行</span>
+          <span class="meta" id="intInfo"></span>
+        </div>
+        <textarea id="intEditor" spellcheck="false" placeholder="从左侧选择一条待处理请求，可直接修改后放行"></textarea>
+        <div class="row pad">
+          <button class="btn primary" id="btnForward">放行</button>
+          <button class="btn danger" id="btnDrop">丢弃</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ History ============ -->
+  <section class="panel" id="panel-history">
+    <div class="hist-toolbar">
+      <input id="histSearch" class="wide" placeholder="过滤 URL / 方法 / 状态码 / 备注">
+      <select id="histSource" class="mini-select">
+        <option value="">全部来源</option>
+        <option value="proxy">Proxy</option>
+        <option value="repeater">Repeater</option>
+      </select>
+      <button class="btn" id="btnRefreshHist">刷新</button>
+      <button class="btn danger" id="btnClearHist">清空</button>
+      <span class="meta" id="histCount"></span>
+    </div>
+    <div class="table-wrap">
+      <table class="hist-table">
+        <thead>
+          <tr><th class="c-id">#</th><th class="c-time">时间</th><th class="c-src">来源</th><th class="c-m">方法</th><th>URL</th><th class="c-st">状态</th><th class="c-len">长度</th><th class="c-dur">耗时</th><th class="c-note">备注</th></tr>
+        </thead>
+        <tbody id="histBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ 加解密 ============ -->
+  <section class="panel" id="panel-crypto">
+    <div class="crypto-bar">
+      <select id="cryptoOp" class="mini-select op-select"></select>
+      <input id="cryptoKey" class="key-in hidden" placeholder="密钥 / HMAC Key">
+      <input id="cryptoIV" class="iv-in hidden" placeholder="IV（可空）">
+      <select id="cryptoFmt" class="mini-select hidden" title="密文表示格式">
+        <option value="base64">Base64</option>
+        <option value="hex">Hex</option>
+      </select>
+      <button class="btn primary" id="btnCryptoRun">执行 <kbd>Ctrl+↵</kbd></button>
+      <button class="btn" id="btnCryptoSwap" title="把输出放到输入，方便套娃">⇄ 交换</button>
+      <span class="meta" id="cryptoHint"></span>
+    </div>
+    <div class="crypto-panes">
+      <div class="pane">
+        <div class="pane-head">
+          <span class="pane-title">输入</span>
+          <span class="meta" id="cryptoInMeta"></span>
+        </div>
+        <div class="editor-wrap">
+          <textarea id="cryptoIn" spellcheck="false" placeholder="要编码 / 加密 / 解密的文本，Ctrl+Enter 执行"></textarea>
+        </div>
+      </div>
+      <div class="splitter disabled"></div>
+      <div class="pane">
+        <div class="pane-head">
+          <span class="pane-title">输出</span>
+          <div class="pane-tools">
+            <span class="meta" id="cryptoOutMeta"></span>
+            <button class="btn" id="btnCryptoToInput">→ 作为输入</button>
+            <button class="btn" id="btnCryptoCopy">复制</button>
+          </div>
+        </div>
+        <div class="editor-wrap">
+          <textarea id="cryptoOut" spellcheck="false" placeholder="结果会显示在这里"></textarea>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<div class="toast" id="toast"></div>
+
+<div class="modal hidden" id="collideModal">
+  <div class="modal-box collide-box">
+    <div class="modal-head">
+      <span>Host 碰撞</span>
+      <div class="modal-tools">
+        <button class="btn" id="btnCloseCollide">关闭</button>
+      </div>
+    </div>
+    <div class="collide-bar">
+      <label>连接目标<input id="colTarget" class="num" placeholder="10.0.0.1:8080"></label>
+      <label>协议
+        <select id="colScheme" class="mini-select">
+          <option value="http">http</option>
+          <option value="https">https</option>
+        </select>
+      </label>
+      <label>并发<input id="colThreads" class="num" type="number" min="1" max="32" value="8"></label>
+      <button class="btn primary" id="btnRunCollide">开始碰撞</button>
+    </div>
+    <textarea id="colHosts" class="col-hosts" spellcheck="false" placeholder="一行一个域名，也支持逗号分隔和 # 注释&#10;&#10;admin.example.com&#10;api.example.com"></textarea>
+    <p class="hint col-stat" id="colStat">用当前请求报文逐个替换 Host 头发送，跟原 Host 的响应对比。</p>
+    <div class="col-result">
+      <table class="hist-table col-table">
+        <thead><tr><th>Host</th><th class="c-st">状态</th><th class="c-len">长度</th><th>标题</th><th class="c-dur">耗时</th><th></th></tr></thead>
+        <tbody id="colBody"><tr><td colspan="6" class="rp-empty">还没有结果</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- 选区右键菜单：剪切 / 复制 / 粘贴 + 选中内容编码解码 -->
+<div id="ctxMenu" class="ctx-menu hidden"></div>
+
+<!-- 插入文件：拖入或选择文件，在光标处插入二进制占位符 -->
+<div class="modal hidden" id="fileModal">
+  <div class="modal-box file-box">
+    <div class="modal-head">
+      <span>插入文件</span>
+      <div class="modal-tools">
+        <button class="btn" id="btnFileClear">清空缓存</button>
+        <button class="btn" id="btnFileClose">关闭</button>
+      </div>
+    </div>
+    <div class="file-drop" id="fileDrop">
+      <div class="file-drop-plus">＋</div>
+      <p>把文件拖到这里，或 <b>点击选择</b></p>
+      <p class="hint">在光标处插入一个 {{@file:id}} 占位符，报文其他内容一个字都不动，发送时才替换成文件原始字节</p>
+    </div>
+    <input type="file" id="fileInput" multiple hidden>
+    <div class="file-opts">
+      <span class="hint" id="fileHint"></span>
+    </div>
+    <div class="file-list" id="fileList"></div>
+  </div>
+</div>
+
+<div class="modal hidden" id="codeModal">
+  <div class="modal-box">
+    <div class="modal-head">
+      <span id="codeTitle">转换结果</span>
+      <div class="modal-tools">
+        <button class="btn" id="btnCopyCode">复制</button>
+        <button class="btn" id="btnCloseCode">关闭</button>
+      </div>
+    </div>
+    <pre id="codeBody" class="code-body"></pre>
+    <p class="hint" id="codeNote"></p>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

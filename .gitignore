@@ -1,0 +1,24 @@
+# 构建产物
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# 运行期数据（证书、历史记录都在用户目录，防手滑复制进仓库）
+/.goburp/
+*.log
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Go
+*.test
+*.out
+/vendor/
