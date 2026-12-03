@@ -1,6 +1,6 @@
 # GoBurp
 
-![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey) ![License](https://img.shields.io/badge/license-MIT-blue)
+![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey) ![License](https://img.shields.io/badge/license-MIT-blue) ![release](https://img.shields.io/github/v/release/funny-kill/GoBurp)
 
 用 Go 写的一个类 Burp Suite 的发包 / 抓包工具。单个 exe，零依赖，界面在浏览器里操作。
 
@@ -10,7 +10,16 @@
 
 ## 快速开始
 
-不想编译就去 Releases 下对应平台的包，解压运行；想自己编译见下一节。
+不想编译就去 [Releases](https://github.com/funny-kill/GoBurp/releases/latest) 下对应平台的文件，直接运行（macOS / Linux 先 `chmod +x`）；想自己编译见下一节。
+
+| 文件 | 平台 |
+| --- | --- |
+| `GoBurp-windows-amd64.exe` | Windows x64 |
+| `GoBurp-windows-arm64.exe` | Windows on ARM |
+| `GoBurp-darwin-amd64` | macOS Intel |
+| `GoBurp-darwin-arm64` | macOS Apple Silicon |
+| `GoBurp-linux-amd64` | Linux x64 |
+| `GoBurp-linux-arm64` | Linux ARM64 |
 
 ## 运行
 
