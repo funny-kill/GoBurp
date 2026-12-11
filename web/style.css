@@ -542,3 +542,29 @@ code { background: var(--elev-2); padding: 1px 5px; border-radius: 3px; font-siz
 #intSplitter:hover::after, #intSplitter.dragging::after { opacity: 1; }
 #intSplitter:focus { outline: none; }
 #intSplitter:focus-visible { background: var(--accent); }
+
+/* ============ MCP 页 ============ */
+.mcp-wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+.mcp-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+@media (max-width: 1020px) { .mcp-wrap { grid-template-columns: 1fr; } .mcp-tools-card { grid-column: auto; grid-row: auto; } }
+.mcp-endpoint {
+  font-family: var(--mono, ui-monospace, Consolas, monospace);
+  font-size: 12px; padding: 4px 8px; border-radius: 5px;
+  background: var(--elev); border: 1px solid var(--border); color: var(--accent);
+  word-break: break-all;
+}
+.mcp-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@media (max-width: 1180px) { .mcp-tools { grid-template-columns: 1fr; } }
+.mcp-tool {
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--elev);
+}
+.mcp-tool-name {
+  font-family: var(--mono, ui-monospace, Consolas, monospace);
+  font-size: 11.5px; color: var(--accent); font-weight: 600;
+}
+.mcp-tool-title { font-size: 12px; margin: 3px 0 2px; }
+.mcp-tool-desc { font-size: 11.5px; color: var(--dim); line-height: 1.6; }
+#panel-mcp pre.cmd { cursor: copy; }
+#panel-mcp details { margin: 8px 0; }
+#panel-mcp summary { font-size: 12px; color: var(--text); cursor: pointer; padding: 3px 0; }
+.src-tag.mcp { color: var(--accent); }

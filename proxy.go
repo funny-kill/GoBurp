@@ -278,6 +278,16 @@ func (p *Proxy) serveHTTP(br *bufio.Reader, client net.Conn, scheme, defaultHost
 				sendRaw = d.Raw
 				if m2, e := ParseRequest(sendRaw); e == nil {
 					m = m2
+					// 改包可能改了 Host / 路径：既影响历史显示，也影响实际转发目标
+					hp := m.Get("Host")
+					if hp == "" {
+						hp = hostport
+					}
+					if s2, _, path2, e2 := m.TargetURL(scheme); e2 == nil {
+						scheme = s2
+						hostport = hp
+						fullURL = s2 + "://" + hp + path2
+					}
 				}
 			}
 		}

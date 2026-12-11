@@ -180,36 +180,12 @@ func registerAPI(mux *http.ServeMux) {
 			fail(w, 400, err.Error())
 			return
 		}
-		u, err := url.Parse(strings.TrimSpace(in.URL))
-		if err != nil || u.Host == "" {
-			fail(w, 400, "URL 无效，请填写完整地址（含 http:// 或 https://）")
+		raw, scheme, err := buildFromURL(in.URL, in.Method, in.Body)
+		if err != nil {
+			fail(w, 400, err.Error())
 			return
 		}
-		method := strings.ToUpper(strings.TrimSpace(in.Method))
-		if method == "" {
-			method = "GET"
-			if in.Body != "" {
-				method = "POST"
-			}
-		}
-		path := u.RequestURI()
-		var sb strings.Builder
-		sb.WriteString(method + " " + path + " HTTP/1.1\r\n")
-		sb.WriteString("Host: " + u.Host + "\r\n")
-		sb.WriteString("User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36\r\n")
-		sb.WriteString("Accept: */*\r\n")
-		if in.Body != "" {
-			sb.WriteString("Content-Type: application/x-www-form-urlencoded\r\n")
-			sb.WriteString(fmt.Sprintf("Content-Length: %d\r\n", len(in.Body)))
-		}
-		sb.WriteString("Connection: close\r\n")
-		sb.WriteString("\r\n")
-		sb.WriteString(in.Body)
-		scheme := u.Scheme
-		if scheme == "" {
-			scheme = "https"
-		}
-		writeJSON(w, map[string]any{"ok": true, "raw": sb.String(), "scheme": scheme})
+		writeJSON(w, map[string]any{"ok": true, "raw": raw, "scheme": scheme})
 	})
 
 	// ---------- 文件占位（右键「插入文件」） ----------
@@ -510,6 +486,10 @@ func registerAPI(mux *http.ServeMux) {
 		_ = exec.Command("explorer", dataDir).Start()
 		writeJSON(w, map[string]any{"ok": true})
 	})
+
+	// ---------- MCP：把发包 / 加解密 / 抓包能力暴露给其他 Agent ----------
+	mux.HandleFunc("/mcp", handleMCP)
+	mux.HandleFunc("GET /api/mcp/info", handleMCPInfo)
 }
 
 func methodOf(raw string) string {
@@ -518,4 +498,37 @@ func methodOf(raw string) string {
 		return "?"
 	}
 	return m.Method
+}
+
+// buildFromURL 由 URL 生成一条原始请求报文模板（界面地址栏与 MCP 工具共用）
+func buildFromURL(rawURL, method, body string) (string, string, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return "", "", fmt.Errorf("URL 无效，请填写完整地址（含 http:// 或 https://）")
+	}
+	method = strings.ToUpper(strings.TrimSpace(method))
+	if method == "" {
+		method = "GET"
+		if body != "" {
+			method = "POST"
+		}
+	}
+	path := u.RequestURI()
+	var sb strings.Builder
+	sb.WriteString(method + " " + path + " HTTP/1.1\r\n")
+	sb.WriteString("Host: " + u.Host + "\r\n")
+	sb.WriteString("User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36\r\n")
+	sb.WriteString("Accept: */*\r\n")
+	if body != "" {
+		sb.WriteString("Content-Type: application/x-www-form-urlencoded\r\n")
+		sb.WriteString(fmt.Sprintf("Content-Length: %d\r\n", len(body)))
+	}
+	sb.WriteString("Connection: close\r\n")
+	sb.WriteString("\r\n")
+	sb.WriteString(body)
+	scheme := u.Scheme
+	if scheme == "" {
+		scheme = "https"
+	}
+	return sb.String(), scheme, nil
 }

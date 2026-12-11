@@ -223,6 +223,7 @@ function switchTab(name) {
   $$('.panel').forEach(p => p.classList.toggle('active', p.id === 'panel-' + name));
   if (location.hash.slice(1) !== name) history.replaceState(null, '', '#' + name);
   if (name === 'history') loadHistory();
+  if (name === 'mcp') loadMcpInfo();
 }
 
 /* ---------------- Repeater ---------------- */
@@ -846,8 +847,48 @@ async function loadHistoryDetail(id) {
   } catch (e) { toast(e.message, true); }
 }
 
-/* ---------------- 初始化 ---------------- */
+/* ---------------- MCP ---------------- */
 
+let mcpLoaded = false;
+
+async function loadMcpInfo(force) {
+  if (mcpLoaded && !force) return;
+  try {
+    const d = await (await fetch('/api/mcp/info')).json();
+    if (!d.ok) throw new Error(d.error || '接口异常');
+    mcpLoaded = true;
+
+    $('#mcpEndpoint').textContent = d.endpoint;
+    $('#mcpMeta').textContent = `MCP ${d.protocolVersion} · ${d.tools.length} 个工具 · 无状态 Streamable HTTP`;
+    $('#mcpToolCount').textContent = `${d.tools.length} 个`;
+
+    $('#mcpCmdCli').textContent = `claude mcp add --transport http goburp ${d.endpoint}`;
+    $('#mcpCmdJson').textContent = JSON.stringify({ mcpServers: { goburp: { type: 'http', url: d.endpoint } } }, null, 2);
+    $('#mcpCmdCurl').textContent =
+      `curl -s -X POST ${d.endpoint} \\\n` +
+      `  -H 'Content-Type: application/json' \\\n` +
+      `  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`;
+
+    $('#mcpTools').innerHTML = d.tools.map(t => `
+      <div class="mcp-tool">
+        <div class="mcp-tool-name">${escapeHtml(t.name)}</div>
+        <div class="mcp-tool-title">${escapeHtml(t.title)}</div>
+        <div class="mcp-tool-desc">${escapeHtml(t.description)}</div>
+      </div>`).join('');
+  } catch (e) {
+    $('#mcpEndpoint').textContent = '—';
+    $('#mcpMeta').textContent = '无法连接本地服务：' + e.message;
+  }
+}
+
+function panelMcpInit() {
+  $('#panel-mcp').addEventListener('click', (e) => {
+    const pre = e.target.closest('pre.cmd');
+    if (pre && !e.target.closest('.btn')) copyText(pre.textContent, '已复制');
+  });
+}
+
+/* ---------------- 初始化 ---------------- */
 function initSplitter() {
   const sp = $('#splitter');
   let dragging = false;
@@ -1185,6 +1226,10 @@ function init() {
     toast('已放到输入区，可继续套下一层');
   });
   $('#btnCryptoCopy').addEventListener('click', () => copyText($('#cryptoOut').value, '结果已复制'));
+
+  // MCP 页：复制接入地址，点代码块也能复制
+  $('#btnCopyMcp').addEventListener('click', () => copyText($('#mcpEndpoint').textContent, '已复制接入地址'));
+  panelMcpInit();
 
   // 轮询
   pollOnce();

@@ -19,6 +19,9 @@ import (
 //go:embed all:web
 var webFS embed.FS
 
+// appVersion 会出现在控制台横幅与 MCP 的 serverInfo 里，发版时同步改这里
+const appVersion = "1.1.0"
+
 var (
 	dataDir  string
 	appCA    *CA
@@ -79,9 +82,10 @@ func main() {
 
 func printBanner(url, caPath string) {
 	fmt.Println()
-	fmt.Println("  ◆  GoBurp —— HTTP 发包 / 抓包工具")
+	fmt.Printf("  ◆  GoBurp v%s —— HTTP 发包 / 抓包工具\n", appVersion)
 	fmt.Println("  ────────────────────────────────────────────")
 	fmt.Printf("   控制台   %s\n", url)
+	fmt.Printf("   MCP      %smcp   （给其他 Agent 调用）\n", url)
 	fmt.Printf("   CA 证书  %s\n", caPath)
 	fmt.Printf("   数据目录 %s\n", dataDir)
 	fmt.Println("  ────────────────────────────────────────────")

@@ -26,9 +26,10 @@
 双击 `GoBurp.exe` 即可：会弹出一个控制台窗口，同时自动用默认浏览器打开控制台界面。
 
 ```
-  ◆  GoBurp —— HTTP 发包 / 抓包工具
+  ◆  GoBurp v1.1.0 —— HTTP 发包 / 抓包工具
   ────────────────────────────────────────────
    控制台   http://127.0.0.1:8899/
+   MCP      http://127.0.0.1:8899/mcp   （给其他 Agent 调用）
    CA 证书  C:\Users\你\.goburp\goburp-ca.crt
    数据目录 C:\Users\你\.goburp
   ────────────────────────────────────────────
@@ -145,9 +146,62 @@ AAAA{{@file:978ac976}}A
 
 [![Proxy 拦截：左边待处理请求，右边直接改包放行](docs/screenshots/proxy.png)](https://raw.githubusercontent.com/funny-kill/GoBurp/main/docs/screenshots/proxy.png)
 
+### MCP —— 让别的 Agent 直接调用
+
+GoBurp 自带一个 MCP（Model Context Protocol）服务，把发包、加解密、抓包改包做成工具，Claude Code / Cursor / WorkBuddy 这类 Agent 接上去就能直接调用，不用再各写一遍 HTTP 客户端。
+
+- 地址 `http://127.0.0.1:8899/mcp`，协议版本 `2025-06-18` 的 **Streamable HTTP**，无状态、不需要会话，也不提供 SSE 推流与资源订阅
+- 只监听 `127.0.0.1`：程序运行期间本机上任何进程都能调用，不对外网开放，关掉程序即失效
+- Agent 发出的请求同样记进 History，来源标签为 `mcp`
+
+| 工具 | 作用 |
+| --- | --- |
+| `goburp_send` | 发原始 HTTP 报文，返回状态码 / 头 / body；自动重算 `Content-Length`，可打 HTTPS |
+| `goburp_build` | 由 URL（可带 body）生成请求报文模板 |
+| `goburp_parse` | 把报文拆成 method / URL / 头 / body |
+| `goburp_convert` | 报文互转：JSON / 表单 / 查询串 / XML / multipart / cURL / Python / Go |
+| `goburp_crypto` | 编解码、哈希、HMAC、AES/DES/RC4 加解密、JWT 解析 |
+| `goburp_history_list` | 按来源、关键字列出历史请求 |
+| `goburp_history_get` | 取某条历史的完整请求与响应 |
+| `goburp_proxy_state` | 查代理状态、根证书路径 |
+| `goburp_proxy_start` / `goburp_proxy_stop` | 启停 MITM 代理 |
+| `goburp_proxy_config` | 开关拦截、设拦截关键字、设上游代理 |
+| `goburp_intercept_list` | 列出被拦下等待处理的请求 |
+| `goburp_intercept_resolve` | 改包放行或丢弃 |
+| `goburp_files_list` | 列出已插入的文件与 `{{@file:id}}` 占位符 |
+
+接进 Claude Code：
+
+```bash
+claude mcp add --transport http goburp http://127.0.0.1:8899/mcp
+```
+
+接进 Cursor / VS Code 等支持 `mcp.json` 的客户端：
+
+```json
+{
+  "mcpServers": {
+    "goburp": {
+      "type": "http",
+      "url": "http://127.0.0.1:8899/mcp"
+    }
+  }
+}
+```
+
+不装客户端也能验证（返回工具清单）：
+
+```bash
+curl -s -X POST http://127.0.0.1:8899/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+[![MCP 页：接入地址、接入方式与 14 个工具](docs/screenshots/mcp.png)](https://raw.githubusercontent.com/funny-kill/GoBurp/main/docs/screenshots/mcp.png)
+
 ### 页签直达
 
-地址栏支持 `#repeater` / `#proxy` / `#history` / `#crypto` 这样的锚点，切换页签时地址栏会跟着变，可以直接收藏某一页。
+地址栏支持 `#repeater` / `#proxy` / `#history` / `#crypto` / `#mcp` 这样的锚点，切换页签时地址栏会跟着变，可以直接收藏某一页。
 
 ### 加解密 —— 编解码工具台
 
@@ -236,6 +290,7 @@ collide.go    Host 碰撞：字典清洗、标题提取、差异判定
 files.go      插入文件：内存文件缓存、报文占位符 {{@file:id}} 注入
 rawhttp.go   原始 HTTP 报文解析、序列化、收发
 proxy.go     MITM 代理、拦截队列、请求转发
+mcp.go       内置 MCP 服务：把发包 / 加解密 / 抓包做成工具给其他 Agent 调用
 ca.go        根证书生成与动态签发叶子证书
 store.go     历史记录存储
 web/         前端（原生 HTML + CSS + JS，无构建步骤，编译时内嵌进 exe）
@@ -251,6 +306,7 @@ dist/        构建产物（已 gitignore，不提交）
 - **消息边界**：`readMessage` 按 `Content-Length` / `chunked` 精确切分，并识别 `HEAD`、`1xx`、`204`、`304` 这类无 body 的响应，不会卡到超时。
 - **代理连接**：每个上游请求独立建连、读完即关；客户端侧按 `Connection` 头和消息边界决定复用还是关闭。
 - **前端零依赖**：原生 JS，`go:embed` 打进二进制，改前端后重新 `go build` 即可。
+- **MCP 无状态**：`/mcp` 就是一层 JSON-RPC 分发到已有的内部函数，没有引入任何第三方 SDK，也没有会话状态；客户端每次 POST 都是独立的。
 - **保序 JSON**：转换没有用 `map[string]any`（会按字典序重排字段），而是用 `json.Decoder` 流式逐 token 构建节点树，键顺序与原文一致。
 - **连接目标与 Host 解耦**：`DoRequest` 把 TCP 连接地址（connectTo）和报文里的 `Host` 头分开处理，SNI 仍取 Host 域名，所以 HTTPS 也能「连 IP 打域名」；批量碰撞复用同一条报文，只替换 Host 头，逻辑目标和连接目标始终一致。
 - **并发碰撞**：后端用信号量控制并发（默认 8，上限 32），只读响应体前 256KB 提取 `<title>`，跟原 Host 的基线比状态码 / 长度 / 标题。
@@ -261,6 +317,7 @@ dist/        构建产物（已 gitignore，不提交）
 - 仅 HTTP/1.1。TLS ALPN 强制协商 `http/1.1`，HTTP/2 站点会被降级（功能不受影响，但看不到 h2 帧）。
 - WebSocket 能拦截和转发握手，升级后的帧不解析。
 - 不支持 SOCKS5 上游代理，不支持自动重定向跟随。
+- MCP 接口无鉴权：只监听 127.0.0.1，本机进程都能调用，适合本机 Agent，不适合当作对外服务。
 
 ## 免责声明
 

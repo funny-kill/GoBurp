@@ -16,6 +16,7 @@
     <button class="tab" data-tab="proxy">Proxy</button>
     <button class="tab" data-tab="history">History</button>
     <button class="tab" data-tab="crypto">加解密</button>
+    <button class="tab" data-tab="mcp">MCP</button>
   </nav>
   <div class="topbar-right">
     <span class="pill off" id="proxyPill"><i class="dot"></i><span id="proxyPillText">代理未启动</span></span>
@@ -178,6 +179,7 @@
         <option value="">全部来源</option>
         <option value="proxy">Proxy</option>
         <option value="repeater">Repeater</option>
+        <option value="mcp">MCP</option>
       </select>
       <button class="btn" id="btnRefreshHist">刷新</button>
       <button class="btn danger" id="btnClearHist">清空</button>
@@ -230,6 +232,70 @@
         <div class="editor-wrap">
           <textarea id="cryptoOut" spellcheck="false" placeholder="结果会显示在这里"></textarea>
         </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ MCP ============ -->
+  <section class="panel" id="panel-mcp">
+    <div class="mcp-wrap">
+      <div class="mcp-col">
+      <div class="card">
+        <h3>MCP 服务</h3>
+        <p class="hint">GoBurp 自带一个 MCP（Model Context Protocol）服务，把发包、加解密、抓包改包这些能力做成工具，其他 Agent 可以直接调用，不必再写一遍 HTTP 客户端。</p>
+        <div class="row">
+          <span class="lbl">接入地址</span>
+          <code class="mcp-endpoint" id="mcpEndpoint">http://127.0.0.1:8899/mcp</code>
+          <button class="btn" id="btnCopyMcp">复制</button>
+        </div>
+        <div class="row">
+          <span class="meta" id="mcpMeta">加载中…</span>
+        </div>
+        <p class="hint">只监听 127.0.0.1。程序运行期间，本机上任何进程都能调用这套接口；不对外网开放，关掉程序即失效。</p>
+
+        <div class="divider"></div>
+        <h3>接入方式</h3>
+        <details open>
+          <summary>Claude Code / 命令行</summary>
+          <pre class="cmd" id="mcpCmdCli">claude mcp add --transport http goburp http://127.0.0.1:8899/mcp</pre>
+        </details>
+        <details>
+          <summary>Cursor / VS Code / 其他支持 mcp.json 的客户端</summary>
+          <pre class="cmd" id="mcpCmdJson">{
+  "mcpServers": {
+    "goburp": {
+      "type": "http",
+      "url": "http://127.0.0.1:8899/mcp"
+    }
+  }
+}</pre>
+        </details>
+        <details>
+          <summary>curl 自测（不装客户端也能验证）</summary>
+          <pre class="cmd" id="mcpCmdCurl">curl -s -X POST http://127.0.0.1:8899/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'</pre>
+        </details>
+      </div>
+
+      <div class="card">
+        <h3>一次调用长什么样</h3>
+        <p class="hint">Agent 侧只是一问一答的 JSON-RPC。下面这条让 GoBurp 发一个 HTTPS 请求并回传状态码与响应体：</p>
+        <pre class="cmd">{"jsonrpc":"2.0","id":2,"method":"tools/call",
+ "params":{"name":"goburp_send","arguments":{
+   "raw":"GET /get?x=1 HTTP/1.1\r\nHost: httpbin.org\r\n\r\n"}}}</pre>
+        <p class="hint">返回 <code>status</code> / <code>headers</code> / <code>body</code>，同时记进 History（来源标 <span class="src-tag mcp">mcp</span>）。加解密走 <code>goburp_crypto</code>，抓包改包走 <code>goburp_proxy_*</code> 与 <code>goburp_intercept_*</code>。</p>
+        <div class="divider"></div>
+        <p class="hint">协议版本 <code>2025-06-18</code> 的 Streamable HTTP：无状态、不需要会话，也不提供 SSE 推流与资源订阅。</p>
+      </div>
+
+      </div>
+      <div class="mcp-col">
+      <div class="card">
+        <h3>可用工具 <span class="meta" id="mcpToolCount"></span></h3>
+        <p class="hint">Agent 看到的工具清单如下，调用时按 inputSchema 传参即可。</p>
+        <div class="mcp-tools" id="mcpTools"></div>
+      </div>
       </div>
     </div>
   </section>
