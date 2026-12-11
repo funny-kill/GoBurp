@@ -74,21 +74,39 @@ jobs:
       - name: List assets
         run: ls -lh dist
 
+      # Release 正文 = 下载说明 + 下载对照表 + 从 CHANGELOG.md 抽出的当前版本更新记录
+      - name: Compose release body
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          awk -v v="$ver" '
+            $0 ~ "^## \\[?" v "\\]?([ ]|$)" { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          {
+            printf '%s\n\n' '单文件可执行程序，零依赖，解压/下载后直接运行即可（Windows 双击 `GoBurp.exe`，macOS / Linux 先 `chmod +x`）。启动后会用默认浏览器打开控制台界面，默认地址 `http://127.0.0.1:8899/`。'
+            printf '%s\n' \
+              '| 文件 | 平台 |' \
+              '| --- | --- |' \
+              '| `GoBurp-windows-amd64.exe` | Windows x64 |' \
+              '| `GoBurp-windows-arm64.exe` | Windows on ARM |' \
+              '| `GoBurp-darwin-amd64` | macOS Intel |' \
+              '| `GoBurp-darwin-arm64` | macOS Apple Silicon |' \
+              '| `GoBurp-linux-amd64` | Linux x64 |' \
+              '| `GoBurp-linux-arm64` | Linux ARM64 |'
+            printf '\n## 更新记录\n\n'
+            if [ -s notes.md ]; then
+              cat notes.md
+            else
+              printf '%s\n' "CHANGELOG.md 里没找到 ${GITHUB_REF_NAME} 的条目，看下方自动生成的变更列表。"
+            fi
+          } > release_body.md
+          echo '---------- release_body.md ----------'
+          cat release_body.md
+
       - name: Attach to release
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+          body_path: release_body.md
           generate_release_notes: true
-          body: |
-            单文件可执行程序，零依赖，解压/下载后直接运行即可（Windows 双击 `GoBurp.exe`，macOS / Linux 先 `chmod +x`）。
-
-            | 文件 | 平台 |
-            | --- | --- |
-            | `GoBurp-windows-amd64.exe` | Windows x64 |
-            | `GoBurp-windows-arm64.exe` | Windows on ARM |
-            | `GoBurp-darwin-amd64` | macOS Intel |
-            | `GoBurp-darwin-arm64` | macOS Apple Silicon |
-            | `GoBurp-linux-amd64` | Linux x64 |
-            | `GoBurp-linux-arm64` | Linux ARM64 |
-
-            启动后会用默认浏览器打开控制台界面，默认地址 `http://127.0.0.1:8899/`。

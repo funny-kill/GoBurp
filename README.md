@@ -8,6 +8,8 @@
 
 > 仅供授权范围内的安全测试与自有系统调试使用，详见文末[免责声明](#免责声明)。
 
+各版本改了什么见 [CHANGELOG.md](CHANGELOG.md)，Release 页面上的「更新记录」就是从这里抽的。
+
 ## 快速开始
 
 不想编译就去 [Releases](https://github.com/funny-kill/GoBurp/releases/latest) 下对应平台的文件，直接运行（macOS / Linux 先 `chmod +x`）；想自己编译见下一节。
