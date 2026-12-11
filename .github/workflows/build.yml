@@ -74,15 +74,20 @@ jobs:
       - name: List assets
         run: ls -lh dist
 
+      - uses: actions/checkout@v4
+
       # Release 正文 = 下载说明 + 下载对照表 + 从 CHANGELOG.md 抽出的当前版本更新记录
       - name: Compose release body
         run: |
           ver="${GITHUB_REF_NAME#v}"
-          awk -v v="$ver" '
-            $0 ~ "^## \\[?" v "\\]?([ ]|$)" { on = 1; next }
-            on && /^## / { exit }
-            on { print }
-          ' CHANGELOG.md > notes.md
+          : > notes.md
+          if [ -f CHANGELOG.md ]; then
+            awk -v v="$ver" '
+              $0 ~ "^## \\[?" v "\\]?([ ]|$)" { on = 1; next }
+              on && /^## / { exit }
+              on { print }
+            ' CHANGELOG.md > notes.md
+          fi
           {
             printf '%s\n\n' '单文件可执行程序，零依赖，解压/下载后直接运行即可（Windows 双击 `GoBurp.exe`，macOS / Linux 先 `chmod +x`）。启动后会用默认浏览器打开控制台界面，默认地址 `http://127.0.0.1:8899/`。'
             printf '%s\n' \

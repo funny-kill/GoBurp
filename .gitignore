@@ -22,3 +22,7 @@ desktop.ini
 *.test
 *.out
 /vendor/
+
+# Release 正文临时文件（工作流生成）
+/release_body.md
+/notes.md
