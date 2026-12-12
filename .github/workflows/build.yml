@@ -66,15 +66,19 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
+      # 先 checkout：checkout 默认会 git clean -ffdx，放在下载产物之后会把 dist/ 清掉，
+      # 导致 release 静默上传 0 个附件（步骤仍然「成功」）。顺序不能换。
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
 
       - name: List assets
-        run: ls -lh dist
-
-      - uses: actions/checkout@v4
+        run: |
+          ls -lh dist
+          test -n "$(ls -A dist)" || { echo '::error::dist 里没有产物，release 会变成空附件'; exit 1; }
 
       # Release 正文 = 下载说明 + 下载对照表 + 从 CHANGELOG.md 抽出的当前版本更新记录
       - name: Compose release body
@@ -113,5 +117,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+          fail_on_unmatched_files: true
           body_path: release_body.md
           generate_release_notes: true
