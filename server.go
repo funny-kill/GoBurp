@@ -47,12 +47,12 @@ func registerAPI(mux *http.ServeMux) {
 	// 前端启动后上报自身环境，便于确认界面已正常渲染（写入日志）
 	mux.HandleFunc("POST /api/client/info", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Title string `json:"title"`
-			Width int    `json:"width"`
-			Height int   `json:"height"`
-			DPR   float64 `json:"dpr"`
-			Panels int   `json:"panels"`
-			UA    string `json:"ua"`
+			Title  string  `json:"title"`
+			Width  int     `json:"width"`
+			Height int     `json:"height"`
+			DPR    float64 `json:"dpr"`
+			Panels int     `json:"panels"`
+			UA     string  `json:"ua"`
 		}
 		if err := readJSON(r, &in); err == nil {
 			log.Printf("UI ready: title=%q viewport=%dx%d dpr=%.2f panels=%d", in.Title, in.Width, in.Height, in.DPR, in.Panels)
@@ -194,7 +194,31 @@ func registerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/files", handleFileList)
 
 	mux.HandleFunc("POST /api/files/clear", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"ok": true, "removed": appFiles.clear()})
+		n := appFiles.clear()
+		writeJSON(w, map[string]any{"ok": true, "removed": n})
+	})
+
+	// 读回缓存文件的文本内容（爆破时用来导入字典，超过 8MB 只取前 8MB）
+	mux.HandleFunc("GET /api/files/text", func(w http.ResponseWriter, r *http.Request) {
+		f := appFiles.get(r.URL.Query().Get("id"))
+		if f == nil {
+			fail(w, 404, "文件不存在或缓存已被清空")
+			return
+		}
+		data := f.data
+		const limit = 8 << 20
+		truncated := false
+		if len(data) > limit {
+			data = data[:limit]
+			truncated = true
+		}
+		writeJSON(w, map[string]any{
+			"ok":        true,
+			"name":      f.Name,
+			"size":      f.Size,
+			"truncated": truncated,
+			"text":      string(data),
+		})
 	})
 
 	// ---------- 历史 ----------
@@ -304,6 +328,72 @@ func registerAPI(mux *http.ServeMux) {
 		n := appProxy.ForwardAll()
 		writeJSON(w, map[string]any{"ok": true, "count": n})
 	})
+
+	// ---------- 爆破（Intruder） ----------
+	mux.HandleFunc("POST /api/intruder/start", func(w http.ResponseWriter, r *http.Request) {
+		var in IntrRequest
+		if err := readJSON(r, &in); err != nil {
+			fail(w, 400, "参数错误: "+err.Error())
+			return
+		}
+		if strings.TrimSpace(in.Raw) == "" {
+			fail(w, 400, "请求模板为空")
+			return
+		}
+		job, err := appIntr.start(&in)
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{
+			"ok":    true,
+			"id":    job.ID,
+			"total": job.Total,
+			"slots": job.Tpl.slots(),
+		})
+	})
+
+	mux.HandleFunc("POST /api/intruder/stop", func(w http.ResponseWriter, r *http.Request) {
+		job := appIntr.current()
+		if job == nil || !job.running.Load() {
+			writeJSON(w, map[string]any{"ok": true, "stopped": false})
+			return
+		}
+		job.stop("手动停止")
+		writeJSON(w, map[string]any{"ok": true, "stopped": true})
+	})
+
+	mux.HandleFunc("GET /api/intruder/state", func(w http.ResponseWriter, r *http.Request) {
+		job := appIntr.current()
+		if job == nil {
+			writeJSON(w, map[string]any{"ok": true, "id": "", "running": false, "results": []any{}})
+			return
+		}
+		since, _ := strconv.Atoi(r.URL.Query().Get("since"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if limit <= 0 || limit > 5000 {
+			limit = 2000
+		}
+		writeJSON(w, job.snapshot(since, limit))
+	})
+
+	// 单条结果的完整请求/响应（只保留最近 200 条）
+	mux.HandleFunc("GET /api/intruder/detail", func(w http.ResponseWriter, r *http.Request) {
+		job := appIntr.current()
+		if job == nil {
+			fail(w, 404, "还没有爆破任务")
+			return
+		}
+		idx, _ := strconv.Atoi(r.URL.Query().Get("idx"))
+		d, ok := job.detail(idx)
+		if !ok {
+			fail(w, 404, fmt.Sprintf("第 %d 条的完整报文已释放（只保留最近 %d 条）", idx, maxIntrDetails))
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "detail": d})
+	})
+
+	// ---------- 爆破（Intruder）结束 ----------
 
 	// ---------- Host 碰撞 ----------
 	// 用同一个连接目标，逐个替换 Host 头发请求，对比响应差异

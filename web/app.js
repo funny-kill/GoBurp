@@ -1527,3 +1527,670 @@ function initFileModal() {
 }
 
 document.addEventListener('DOMContentLoaded', initFileModal);
+
+/* ---------------- Intruder（爆破） ---------------- */
+
+const intrState = {
+  id: '',
+  running: false,
+  since: 0,
+  results: [],
+  total: 0,
+  base: null,
+  scheme: '',
+  connectTo: '',
+  pollTimer: null,
+};
+
+function intrTpl() { return $('#intrEditor').value; }
+
+// 表单状态持久化：模板和 payload 配置刷新页面后还在，重放才有东西可用
+const INTR_FORM_IDS = [
+  'intrEditor', 'intrLines', 'intrFrom', 'intrTo', 'intrStep', 'intrPad', 'intrBase',
+  'intrCharset', 'intrMinLen', 'intrMaxLen', 'intrPrefix', 'intrSuffix',
+  'intrAttack', 'intrConc', 'intrDelay', 'intrTimeout', 'intrSrc',
+  'intrKeyword', 'intrRegex', 'intrLenDelta', 'intrStopAfter',
+  'intrScheme', 'intrConnect',
+  'intrDedupe', 'intrStatusDiff', 'intrPersist', 'intrForce',
+];
+
+function intrSaveForm() {
+  const o = {};
+  for (const id of INTR_FORM_IDS) {
+    const el = $('#' + id);
+    if (!el) continue;
+    o[id] = el.type === 'checkbox' ? el.checked : el.value;
+  }
+  try { localStorage.setItem('goburp-intr', JSON.stringify(o)); } catch { /* 忽略配额错误 */ }
+}
+
+function intrLoadForm() {
+  let o = null;
+  try { o = JSON.parse(localStorage.getItem('goburp-intr') || 'null'); } catch { o = null; }
+  if (!o) return;
+  for (const [id, v] of Object.entries(o)) {
+    const el = $('#' + id);
+    if (!el) continue;
+    if (el.type === 'checkbox') el.checked = !!v;
+    else el.value = v;
+  }
+}
+
+// 数模板里有多少个 §...§ 位置
+function intrSlots() {
+  const n = (intrTpl().match(/§/g) || []).length;
+  return n < 2 ? 0 : Math.floor(n / 2);
+}
+
+function intrPayloadCount() {
+  const kind = $('#intrSrc').value;
+  if (kind === 'range') {
+    const from = parseInt($('#intrFrom').value, 10);
+    const to = parseInt($('#intrTo').value, 10);
+    let step = parseInt($('#intrStep').value, 10);
+    if (!isFinite(from) || !isFinite(to)) return 0;
+    if (!step) step = 1;
+    const span = Math.abs(to - from);
+    if (span === 0) return step > 0 ? 1 : 0;
+    if ((to - from) * step < 0) return 0;
+    return Math.floor(span / Math.abs(step)) + 1;
+  }
+  if (kind === 'charset') {
+    const chars = [...new Set(($('#intrCharset').value || '').replace(/\s+/g, '').split(''))].length;
+    let min = parseInt($('#intrMinLen').value, 10) || 1;
+    let max = parseInt($('#intrMaxLen').value, 10) || min;
+    if (min < 1) min = 1;
+    if (max < min) max = min;
+    if (!chars) return 0;
+    let total = 0, pow = 1;
+    for (let l = 1; l <= max; l++) {
+      pow *= chars;
+      if (l >= min) {
+        total += pow;
+        if (total > 1e9) return 1e9;
+      }
+    }
+    return total;
+  }
+  let lines = ($('#intrLines').value || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  if ($('#intrDedupe').checked) lines = [...new Set(lines)];
+  return lines.length;
+}
+
+function intrComboCount() {
+  const n = intrPayloadCount();
+  const slots = intrSlots();
+  if (!n || !slots) return 0;
+  return $('#intrAttack').value === 'ram' ? n : n * slots;
+}
+
+function intrRefreshInfo() {
+  const slots = intrSlots();
+  const n = intrPayloadCount();
+  const total = intrComboCount();
+  $('#intrSlotInfo').textContent = slots ? `${slots} 个位置` : '没有 § 标记';
+  const attack = $('#intrAttack').value;
+  const countEl = $('#intrCount');
+  countEl.textContent = slots
+    ? `payload ${n} 条${attack === 'ram' ? '' : ` × ${slots} 位置`} = ${total} 条请求`
+    : `payload ${n} 条，模板里还没有 § 位置`;
+  countEl.classList.toggle('intr-err', total > 200000);
+  countEl.classList.toggle('intr-reason', total > 0 && total <= 200000);
+}
+
+let intrInfoTimer = null;
+function intrScheduleInfo() {
+  clearTimeout(intrInfoTimer);
+  intrInfoTimer = setTimeout(intrRefreshInfo, 150);
+}
+
+function intrMaybeSeed() {
+  if (!$('#intrEditor').value.trim()) {
+    const fromRep = $('#reqEditor').value;
+    if (fromRep.trim()) {
+      $('#intrEditor').value = fromRep;
+      intrRefreshInfo();
+    }
+  }
+}
+
+function intrMarkSelection() {
+  const ta = $('#intrEditor');
+  const s = ta.selectionStart, e = ta.selectionEnd;
+  if (s === e) { toast('先在模板里选中要替换的文字', true); ta.focus(); return; }
+  const v = ta.value;
+  const sel = v.slice(s, e);
+  if (sel.includes('§')) { toast('选区里已经有 § 了', true); return; }
+  ta.value = v.slice(0, s) + '§' + sel + '§' + v.slice(e);
+  ta.focus();
+  ta.selectionStart = s;
+  ta.selectionEnd = e + 2;
+  intrScheduleInfo();
+}
+
+function intrPayloadSpec() {
+  const kind = $('#intrSrc').value;
+  const num = (sel) => parseInt($(sel).value, 10) || 0;
+  return {
+    kind,
+    lines: $('#intrLines').value,
+    dedupe: $('#intrDedupe').checked,
+    from: num('#intrFrom'),
+    to: num('#intrTo'),
+    step: num('#intrStep'),
+    base: parseInt($('#intrBase').value, 10) || 10,
+    pad: num('#intrPad'),
+    charset: $('#intrCharset').value,
+    minLen: num('#intrMinLen'),
+    maxLen: num('#intrMaxLen'),
+    prefix: $('#intrPrefix').value,
+    suffix: $('#intrSuffix').value,
+  };
+}
+
+function intrReset() {
+  intrState.id = '';
+  intrState.running = false;
+  intrState.since = 0;
+  intrState.results = [];
+  intrState.total = 0;
+  intrState.base = null;
+  clearTimeout(intrState.pollTimer);
+  $('#btnIntrStop').disabled = true;
+  $('#intrBody').innerHTML = '<tr><td colspan="7" class="rp-empty">还没有结果</td></tr>';
+  $('#intrHitBadge').textContent = '0';
+  $('#intrResultInfo').textContent = '';
+  $('#intrStat').textContent = '未开始';
+}
+
+async function intrStart() {
+  const raw = intrTpl();
+  if (!raw.trim()) { toast('请求模板为空', true); return; }
+  const slots = intrSlots();
+  if (!slots) { toast('先用「标记 §」把要替换的位置框起来', true); return; }
+  if ((raw.match(/§/g) || []).length % 2 !== 0) { toast('§ 没有成对，检查一下模板', true); return; }
+  if (!intrPayloadCount()) { toast('payload 是空的', true); return; }
+  const total = intrComboCount();
+  if (total > 200000) { toast(`共 ${total} 条，超过 20 万上限`, true); return; }
+  if (total > 100000 && !$('#intrForce').checked) {
+    toast(`共 ${total} 条，超过 10 万，确认后勾选「超过 10 万条也照跑」`, true);
+    return;
+  }
+
+  intrReset();
+  const body = {
+    raw,
+    attack: $('#intrAttack').value,
+    payload: intrPayloadSpec(),
+    scheme: $('#intrScheme').value || 'https',
+    timeout: parseInt($('#intrTimeout').value, 10) || 15,
+    connectTo: $('#intrConnect').value.trim(),
+    conc: parseInt($('#intrConc').value, 10) || 10,
+    delayMs: parseInt($('#intrDelay').value, 10) || 0,
+    stopAfter: parseInt($('#intrStopAfter').value, 10) || 0,
+    force: $('#intrForce').checked,
+    match: {
+      statusDiff: $('#intrStatusDiff').checked,
+      lenDelta: parseInt($('#intrLenDelta').value, 10) || 0,
+      keyword: $('#intrKeyword').value,
+      regex: $('#intrRegex').value,
+      persist: $('#intrPersist').checked,
+    },
+  };
+  $('#btnIntrRun').disabled = true;
+  $('#btnIntrStop').disabled = true;
+  $('#intrStat').textContent = '启动中…';
+  try {
+    const d = await api('/api/intruder/start', body);
+    if (!d.ok) {
+      toast(d.error || '启动失败', true);
+      $('#btnIntrRun').disabled = false;
+      $('#intrStat').textContent = '未开始';
+      return;
+    }
+    intrState.id = d.id;
+    intrState.total = d.total;
+    intrState.running = true;
+    intrState.scheme = body.scheme;
+    intrState.connectTo = body.connectTo;
+    $('#btnIntrStop').disabled = false;
+    $('#intrStat').textContent = `跑起来了：0 / ${d.total}`;
+    intrPollOnce();
+  } catch (e) {
+    toast(e.message, true);
+    $('#btnIntrRun').disabled = false;
+    $('#intrStat').textContent = '未开始';
+  }
+}
+
+async function intrStop() {
+  try {
+    await api('/api/intruder/stop', {});
+    toast('已请求停止');
+  } catch (e) { toast(e.message, true); }
+}
+
+function intrUpdateStat(d) {
+  const parts = [`${d.done} / ${d.total}`];
+  if (d.hits) parts.push(`命中 ${d.hits}`);
+  if (d.fails) parts.push(`失败 ${d.fails}`);
+  parts.push(`${(d.elapsedMs / 1000).toFixed(1)}s`);
+  const rate = d.elapsedMs > 0 ? (d.done / (d.elapsedMs / 1000)) : 0;
+  if (d.done > 0 && d.elapsedMs > 0) parts.push(`${rate.toFixed(1)} req/s`);
+  if (d.running) parts.push('进行中');
+  $('#intrStat').textContent = parts.join(' · ');
+  if (d.base) {
+    $('#intrResultInfo').dataset.base =
+      `基线 ${d.base.status} / ${d.base.len}B`;
+  }
+}
+
+async function intrPollOnce() {
+  let d;
+  try {
+    d = await api(`/api/intruder/state?since=${intrState.since}&limit=2000`);
+  } catch { d = null; }
+  if (!d || !d.ok) {
+    intrState.pollTimer = setTimeout(intrPollOnce, 800);
+    return;
+  }
+  if (d.id) intrState.id = d.id;
+  if (d.base) intrState.base = d.base;
+  if (d.scheme) intrState.scheme = d.scheme;
+  if (typeof d.connectTo === 'string') intrState.connectTo = d.connectTo;
+  intrState.total = d.total || intrState.total;
+  if (d.results && d.results.length) {
+    for (const r of d.results) intrState.results.push(r);
+    intrState.since += d.results.length;
+    intrRenderRows();
+  }
+  intrUpdateStat(d);
+
+  if (d.more) { intrState.pollTimer = setTimeout(intrPollOnce, 0); return; }
+  if (d.running) { intrState.pollTimer = setTimeout(intrPollOnce, 320); return; }
+
+  intrState.running = false;
+  $('#btnIntrRun').disabled = false;
+  $('#btnIntrStop').disabled = true;
+  if (d.stopReason) toast('已停止：' + d.stopReason, true);
+  else if (d.done >= d.total && d.total > 0) toast(`完成：${d.done} 条，命中 ${d.hits}`);
+}
+
+function intrRenderRows() {
+  const onlyHit = $('#intrOnlyHit').checked;
+  const q = ($('#intrFilter').value || '').toLowerCase();
+  let rows = intrState.results;
+  if (onlyHit) rows = rows.filter(r => r.hit);
+  if (q) {
+    rows = rows.filter(r => (`${r.label} ${r.status} ${r.reason || ''} ${r.err || ''}`).toLowerCase().includes(q));
+  }
+  const hits = intrState.results.filter(r => r.hit).length;
+  $('#intrHitBadge').textContent = String(hits);
+  const base = intrState.base ? `基线 ${intrState.base.status} / ${fmtBytes(intrState.base.len)}　|　` : '';
+  $('#intrResultInfo').textContent = `${base}显示 ${rows.length} / ${intrState.results.length}`;
+
+  const tb = $('#intrBody');
+  if (!rows.length) {
+    tb.innerHTML = `<tr><td colspan="7" class="rp-empty">${intrState.results.length ? '没有符合过滤条件的结果' : '还没有结果'}</td></tr>`;
+    return;
+  }
+  // 结果按完成顺序入队，显示时按序号排好，跟请求顺序一致
+  const sorted = rows.slice().sort((a, b) => a.idx - b.idx);
+  const shown = sorted.length > 1500 ? sorted.slice(-1500) : sorted;
+  tb.innerHTML = shown.map(r => {
+    const st = r.err ? '-' : r.status;
+    const reason = r.err
+      ? `<span class="intr-err">${escapeHtml(r.err)}</span>`
+      : (r.reason ? `<span class="intr-reason">${escapeHtml(r.reason)}</span>` : '<span class="intr-dim">—</span>');
+    return `<tr class="${r.hit ? 'hit' : ''}" data-idx="${r.idx}">
+      <td class="c-id">${r.idx}</td>
+      <td class="c-st ${statusClass(r.status)}">${st}</td>
+      <td class="c-len">${r.err ? '-' : fmtBytes(r.len)}</td>
+      <td class="c-dur">${r.ms}ms</td>
+      <td class="pay intr-pay" title="${escapeHtml(r.label)}">${escapeHtml(r.label)}</td>
+      <td>${reason}</td>
+      <td><button class="btn xs" data-act="replay">重放</button></td>
+    </tr>`;
+  }).join('') + (rows.length > shown.length
+    ? `<tr><td colspan="7" class="rp-empty">只渲染最近 ${shown.length} 条，共 ${rows.length} 条</td></tr>` : '');
+}
+
+// 用结果里的填入值还原出一条完整报文
+function intrRawWithFills(fills) {
+  const parts = intrTpl().split('§');
+  let out = parts[0] || '';
+  for (let i = 1; i < parts.length; i += 2) {
+    const def = parts[i] || '';
+    const val = fills && fills[(i - 1) / 2] !== undefined ? fills[(i - 1) / 2] : def;
+    out += val + (parts[i + 1] || '');
+  }
+  return out;
+}
+
+async function intrReplay(idx) {
+  const r = intrState.results.find(x => x.idx === idx);
+  if (!r) return;
+  let raw = '';
+  if (intrTpl().includes('§')) {
+    raw = intrRawWithFills(r.fill);
+  } else {
+    // 模板丢了（刷新过页面）就用后端留存的原始报文兜底
+    try {
+      const d = await api(`/api/intruder/detail?idx=${idx}`);
+      if (d.ok && d.detail && d.detail.req) raw = d.detail.req;
+    } catch { /* 下面统一提示 */ }
+  }
+  if (!raw) {
+    toast('请求模板丢了（刷新过页面），重新标记一次 § 再重放', true);
+    return;
+  }
+  $('#reqEditor').value = raw;
+  localStorage.setItem('goburp-req', raw);
+  if (intrState.scheme) {
+    $('#schemeSel').value = intrState.scheme;
+  }
+  const ct = intrState.connectTo || '';
+  $('#connectTo').value = ct;
+  $('#intrConnect').value = ct;
+  if (intrState.scheme) $('#intrScheme').value = intrState.scheme;
+  localStorage.setItem('goburp-connect', ct);
+  switchTab('repeater');
+  scheduleParse();
+  sendRequest();
+}
+
+async function intrLoadFiles() {
+  try {
+    const d = await api('/api/files');
+    const sel = $('#intrFileSel');
+    const keep = sel.value;
+    sel.innerHTML = '<option value="">从缓存文件导入…</option>' +
+      (d.files || []).map(f => `<option value="${f.id}">${escapeHtml(f.name)} (${fmtBytes(f.size)})</option>`).join('');
+    if (keep) sel.value = keep;
+  } catch { /* ignore */ }
+}
+
+async function intrImportFile(id) {
+  try {
+    const d = await api('/api/files/text?id=' + encodeURIComponent(id));
+    if (!d.ok) { toast(d.error || '读取失败', true); return; }
+    $('#intrLines').value = d.text;
+    if ($('#intrSrc').value !== 'lines') $('#intrSrc').value = 'lines';
+    intrSyncSrc();
+    intrRefreshInfo();
+    const n = d.text.split(/\r?\n/).filter(s => s.trim()).length;
+    toast(`已导入 ${d.name}：${n} 行${d.truncated ? '（文件过大，只取了前 8MB）' : ''}`);
+  } catch (e) { toast(e.message, true); }
+}
+
+function intrSyncSrc() {
+  const kind = $('#intrSrc').value;
+  $$('#panel-intruder .intr-src').forEach(el => {
+    el.classList.toggle('hidden', el.dataset.src !== kind);
+  });
+  intrRefreshInfo();
+}
+
+function intrInit() {
+  intrLoadForm();
+  intrSyncSrc();
+  intrRefreshInfo();
+
+  $$('.tab').forEach(b => { if (b.dataset.tab === 'intruder') b.addEventListener('click', () => { intrMaybeSeed(); intrLoadFiles(); }); });
+
+  $('#btnIntrMark').addEventListener('click', intrMarkSelection);
+  $('#btnIntrFromRep').addEventListener('click', () => {
+    const raw = $('#reqEditor').value;
+    if (!raw.trim()) { toast('Repeater 里还没有请求', true); return; }
+    $('#intrEditor').value = raw;
+    $('#intrScheme').value = $('#schemeSel').value || 'https';
+    $('#intrConnect').value = $('#connectTo').value.trim();
+    intrSaveForm();
+    intrRefreshInfo();
+    toast('已从 Repeater 取过来，接着用「标记 §」圈位置');
+  });
+
+  $('#intrEditor').addEventListener('input', intrScheduleInfo);
+  $('#intrEditor').addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); intrStart(); }
+  });
+
+  $('#intrUrlBox').addEventListener('keydown', async (e) => {
+    if (e.key !== 'Enter') return;
+    const url = e.target.value.trim();
+    if (!url) return;
+    try {
+      const d = await api('/api/build', { url });
+      if (!d.ok) { toast(d.error || '生成失败', true); return; }
+      $('#intrEditor').value = d.raw.replace(/\r\n/g, '\n');
+      $('#schemeSel').value = d.scheme;
+      e.target.value = '';
+      intrRefreshInfo();
+      toast('已生成模板，接着圈位置');
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $('#intrSrc').addEventListener('change', () => { intrSyncSrc(); intrScheduleInfo(); });
+  ['intrAttack', 'intrDedupe', 'intrConc', 'intrDelay', 'intrTimeout'].forEach(id => {
+    $('#' + id).addEventListener('change', intrScheduleInfo);
+  });
+  ['intrLines', 'intrFrom', 'intrTo', 'intrStep', 'intrPad', 'intrCharset', 'intrMinLen', 'intrMaxLen',
+    'intrPrefix', 'intrSuffix'].forEach(id => {
+    $('#' + id).addEventListener('input', intrScheduleInfo);
+  });
+  $('#intrBase').addEventListener('change', intrScheduleInfo);
+
+  $('#btnIntrRun').addEventListener('click', intrStart);
+  $('#btnIntrStop').addEventListener('click', intrStop);
+  $('#btnIntrClear').addEventListener('click', intrReset);
+
+  $('#intrOnlyHit').addEventListener('change', intrRenderRows);
+  $('#intrFilter').addEventListener('input', intrRenderRows);
+
+  $('#intrFileSel').addEventListener('change', (e) => {
+    const id = e.target.value;
+    if (id) intrImportFile(id);
+  });
+
+  for (const id of INTR_FORM_IDS) {
+    const el = $('#' + id);
+    if (!el) continue;
+    el.addEventListener('change', intrSaveForm);
+    if (el.tagName === 'TEXTAREA' || el.type === 'text' || el.type === 'number') {
+      el.addEventListener('input', intrSaveForm);
+    }
+  }
+
+  $('#intrBody').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-act="replay"]');
+    if (b) {
+      const tr = b.closest('tr[data-idx]');
+      if (tr) intrReplay(parseInt(tr.dataset.idx, 10));
+      return;
+    }
+    const tr = e.target.closest('tr[data-idx]');
+    if (tr) intrShowDetail(parseInt(tr.dataset.idx, 10));
+  });
+
+  intrBindDictDrop();
+  intrInitDetail();
+
+  // 刷新页面时如果后端还有任务在跑，接着显示
+  api('/api/intruder/state?since=0&limit=2000').then(d => {
+    if (!d || !d.ok || !d.id) return;
+    intrState.id = d.id;
+    intrState.total = d.total;
+    intrState.running = !!d.running;
+    if (d.results && d.results.length) {
+      intrState.results = d.results.slice();
+      intrState.since = d.results.length;
+    }
+    intrState.base = d.base || null;
+    if (d.scheme) intrState.scheme = d.scheme;
+    if (typeof d.connectTo === 'string') intrState.connectTo = d.connectTo;
+    intrRenderRows();
+    intrUpdateStat(d);
+    if (d.running) { $('#btnIntrRun').disabled = true; intrPollOnce(); }
+  }).catch(() => {});
+}
+
+document.addEventListener('DOMContentLoaded', intrInit);
+
+
+/* ---------------- 结果详情：点一行看原始请求 / 响应 ---------------- */
+
+const intrDlgState = { idx: 0, req: '', resp: '', view: 'req', note: '', loading: false };
+
+function intrDlgOpen() { $('#intrDlg').classList.remove('hidden'); }
+
+function intrDlgClose() {
+  $('#intrDlg').classList.add('hidden');
+  $$('#intrBody tr.opened').forEach(tr => tr.classList.remove('opened'));
+}
+
+function intrDlgRender() {
+  const view = intrDlgState.view;
+  let text = view === 'req' ? intrDlgState.req : intrDlgState.resp;
+  if (!text) {
+    text = view === 'req'
+      ? '（没有拿到请求内容：模板已不在页面上，重新填一次模板即可）'
+      : (intrDlgState.loading ? '正在读取…' : '（没有拿到响应内容）');
+  }
+  $('#intrDlgBody').textContent = text;
+  $$('#intrDlgSeg button').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+  $('#intrDlgNote').textContent = intrDlgState.note;
+}
+
+async function intrShowDetail(idx) {
+  const r = intrState.results.find(x => x.idx === idx);
+  if (!r) return;
+  intrDlgState.idx = idx;
+  // 先用模板 + 填入值在本地还原一条请求，后端详情拿不到时也有东西看
+  intrDlgState.req = intrTpl().includes('§') ? intrRawWithFills(r.fill) : '';
+  intrDlgState.resp = '';
+  intrDlgState.view = 'req';
+  intrDlgState.loading = true;
+  const head = r.err ? '请求失败' : `HTTP ${r.status}`;
+  $('#intrDlgTitle').textContent = `#${idx} · ${r.label}`;
+  const baseNote = [head, r.err ? r.err : fmtBytes(r.len), `${r.ms}ms`, r.reason].filter(Boolean).join(' · ');
+  intrDlgState.note = baseNote;
+  intrDlgOpen();
+  $$('#intrBody tr.opened').forEach(tr => tr.classList.remove('opened'));
+  const row = $(`#intrBody tr[data-idx="${idx}"]`);
+  if (row) row.classList.add('opened');
+  intrDlgRender();
+
+  try {
+    const d = await api(`/api/intruder/detail?idx=${idx}`);
+    if (!d.ok) {
+      intrDlgState.loading = false;
+      intrDlgState.note = (d.error || '没拿到完整报文') + (intrDlgState.req ? ' · 请求内容已按模板在本地还原' : '');
+      intrDlgRender();
+      return;
+    }
+    const det = d.detail;
+    if (det.req) intrDlgState.req = det.req;
+    if (det.resp) intrDlgState.resp = det.resp;
+    else if (det.respB64) intrDlgState.resp = `（二进制响应，约 ${fmtBytes(Math.floor(det.respB64.length * 3 / 4))}，未以文本展示）`;
+    const extra = [];
+    if (det.url) extra.push(det.url);
+    if (det.err) extra.push('错误：' + det.err);
+    if (det.trunc) extra.push('响应过大，只保留前 48KB');
+    intrDlgState.note = [baseNote, ...extra].filter(Boolean).join(' · ');
+    intrDlgState.loading = false;
+    intrDlgRender();
+  } catch (e) {
+    intrDlgState.loading = false;
+    intrDlgState.note = e.message;
+    intrDlgRender();
+  }
+}
+
+function intrInitDetail() {
+  $$('#intrDlgSeg button').forEach(b => b.addEventListener('click', () => {
+    intrDlgState.view = b.dataset.view;
+    intrDlgRender();
+  }));
+  $('#btnIntrDlgClose').addEventListener('click', intrDlgClose);
+  $('#btnIntrDlgCopy').addEventListener('click', () => {
+    const t = intrDlgState.view === 'req' ? intrDlgState.req : intrDlgState.resp;
+    copyText(t || '', '已复制');
+  });
+  $('#btnIntrDlgReplay').addEventListener('click', () => {
+    const idx = intrDlgState.idx;
+    intrDlgClose();
+    intrReplay(idx);
+  });
+  $('#intrDlg').addEventListener('click', (e) => { if (e.target.id === 'intrDlg') intrDlgClose(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('#intrDlg').classList.contains('hidden')) intrDlgClose();
+  });
+}
+
+/* ---------------- 字典文件拖入 ---------------- */
+
+function intrDropDictFiles(files) {
+  const f = files && files[0];
+  if (!f) return;
+  if (f.size > 20 * 1024 * 1024) {
+    toast(`文件 ${fmtBytes(f.size)}，超过 20MB，先用编辑器切成小一点的字典`, true);
+    return;
+  }
+  const rd = new FileReader();
+  rd.onload = () => {
+    const text = String(rd.result || '');
+    if (text.includes('\u0000')) {
+      toast('这像是二进制文件，字典要用纯文本', true);
+      return;
+    }
+    const lines = text.split(/\r?\n/).filter(x => x.trim());
+    if (!lines.length) {
+      toast('文件里没有可用的行', true);
+      return;
+    }
+    $('#intrLines').value = text;
+    if ($('#intrSrc').value !== 'lines') {
+      $('#intrSrc').value = 'lines';
+      intrSyncSrc();
+    }
+    intrSaveForm();
+    intrRefreshInfo();
+    toast(`已载入 ${f.name}：${lines.length} 行`);
+  };
+  rd.onerror = () => toast('读取文件失败', true);
+  rd.readAsText(f);
+}
+
+function intrBindDictDrop() {
+  const ta = $('#intrLines');
+  if (!ta) return;
+  const zone = ta.closest('.card') || ta;
+  const isFile = (e) => !!(e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files'));
+  const onOver = (e) => {
+    if (!isFile(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+    ta.classList.add('over');
+  };
+  const onLeave = (e) => {
+    if (!isFile(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    ta.classList.remove('over');
+  };
+  const onDrop = (e) => {
+    if (!isFile(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    ta.classList.remove('over');
+    const fs = [...e.dataTransfer.files];
+    if (fs.length) intrDropDictFiles(fs);
+  };
+  [ta, zone].forEach(el => {
+    el.addEventListener('dragenter', onOver);
+    el.addEventListener('dragover', onOver);
+    el.addEventListener('dragleave', onLeave);
+    el.addEventListener('drop', onDrop);
+  });
+}

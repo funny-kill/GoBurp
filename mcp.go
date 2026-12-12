@@ -158,9 +158,9 @@ func mcpTools() []mcpTool {
 			Run: toolSend,
 		},
 		{
-			Name:   "goburp_build",
-			Title:  "由 URL 生成请求报文",
-			Desc:   "给定 URL（可带请求体），生成一条可直接发送的原始请求报文模板，省去手写请求行和 Host 头。",
+			Name:  "goburp_build",
+			Title: "由 URL 生成请求报文",
+			Desc:  "给定 URL（可带请求体），生成一条可直接发送的原始请求报文模板，省去手写请求行和 Host 头。",
 			Schema: objSchema(map[string]any{
 				"url":    strProp("完整 URL，含 http:// 或 https://"),
 				"method": strProp("请求方法，默认 GET；带 body 时默认 POST"),
@@ -209,7 +209,7 @@ func mcpTools() []mcpTool {
 			Desc:  "列出 GoBurp 记录的请求（含 Proxy 抓到的与 Agent 发的），可按来源、URL 关键字过滤。",
 			Schema: objSchema(map[string]any{
 				"limit":  intProp("最多返回多少条，默认 20", 20),
-				"source": enumProp("按来源过滤", []string{"all", "repeater", "proxy", "mcp"}),
+				"source": enumProp("按来源过滤", []string{"all", "repeater", "proxy", "intruder", "mcp"}),
 				"query":  strProp("URL / Host 关键字，模糊匹配"),
 			}),
 			Run: toolHistoryList,

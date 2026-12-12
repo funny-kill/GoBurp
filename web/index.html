@@ -13,6 +13,7 @@
   <div class="brand"><span class="logo">◆</span><span>GoBurp</span></div>
   <nav class="tabs" id="tabs">
     <button class="tab active" data-tab="repeater">Repeater</button>
+    <button class="tab" data-tab="intruder">Intruder</button>
     <button class="tab" data-tab="proxy">Proxy</button>
     <button class="tab" data-tab="history">History</button>
     <button class="tab" data-tab="crypto">加解密</button>
@@ -179,6 +180,7 @@
         <option value="">全部来源</option>
         <option value="proxy">Proxy</option>
         <option value="repeater">Repeater</option>
+        <option value="intruder">Intruder</option>
         <option value="mcp">MCP</option>
       </select>
       <button class="btn" id="btnRefreshHist">刷新</button>
@@ -300,6 +302,156 @@
     </div>
   </section>
 
+  <!-- ============ Intruder（爆破） ============ -->
+  <section class="panel" id="panel-intruder">
+    <div class="intr-bar">
+      <label class="lbl">攻击</label>
+      <select id="intrAttack" class="mini-select" title="Sniper 每次只换一个位置；Battering ram 所有位置填同一个值">
+        <option value="sniper">Sniper（逐位置）</option>
+        <option value="ram">Battering ram（全同值）</option>
+      </select>
+      <label class="lbl">并发</label>
+      <input id="intrConc" class="num" type="number" min="1" max="64" value="10">
+      <label class="lbl">延迟</label>
+      <input id="intrDelay" class="num" type="number" min="0" value="0" title="每个请求之间的间隔，单位毫秒">
+      <label class="lbl">超时</label>
+      <input id="intrTimeout" class="num" type="number" min="1" value="15" title="单个请求超时，单位秒">
+      <label class="lbl">协议</label>
+      <select id="intrScheme" class="mini-select">
+        <option value="https">https</option>
+        <option value="http">http</option>
+      </select>
+      <input id="intrConnect" class="connect-input" placeholder="连接目标（可选）" title="填 IP:端口 时 TCP 连到这里，Host 头保持报文里的域名">
+      <button class="btn primary" id="btnIntrRun">开始 <kbd>Ctrl+↵</kbd></button>
+      <button class="btn danger" id="btnIntrStop" disabled>停止</button>
+      <span class="meta" id="intrStat">未开始</span>
+    </div>
+
+    <div class="intr-main">
+      <div class="pane intr-req">
+        <div class="pane-head">
+          <span class="pane-title">请求模板 <span class="meta" id="intrSlotInfo"></span></span>
+          <div class="pane-tools">
+            <button class="btn" id="btnIntrMark" title="选中要替换的文字后点这里，会用 § 包起来">标记 §</button>
+            <button class="btn" id="btnIntrFromRep" title="把 Repeater 里的请求搬过来">取 Repeater</button>
+          </div>
+        </div>
+        <div class="editor-wrap">
+          <textarea id="intrEditor" spellcheck="false" placeholder="在这里放原始请求报文，用 § 把要爆破的位置框起来：&#10;&#10;POST /login HTTP/1.1&#10;Host: example.com&#10;Content-Type: application/x-www-form-urlencoded&#10;&#10;username=admin&amp;password=§123456§"></textarea>
+        </div>
+        <div class="pane-foot">
+          <input id="intrUrlBox" class="url-box" placeholder="粘贴 URL 回车，生成请求模板">
+          <span class="parse-info" id="intrTplInfo"></span>
+        </div>
+      </div>
+
+      <div class="intr-side">
+        <div class="card">
+          <h3>Payload</h3>
+          <div class="row">
+            <select id="intrSrc" class="mini-select">
+              <option value="lines">字典</option>
+              <option value="range">数字区间</option>
+              <option value="charset">字符集</option>
+            </select>
+            <label class="chk"><input type="checkbox" id="intrDedupe" checked> 去重</label>
+          </div>
+
+          <div class="intr-src" data-src="lines">
+            <textarea id="intrLines" class="intr-lines" spellcheck="false" placeholder="一行一个 payload&#10;.txt / .csv 字典可直接拖入&#10;123456&#10;password"></textarea>
+            <div class="row">
+              <select id="intrFileSel" class="mini-select">
+                <option value="">从缓存文件导入…</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="intr-src hidden" data-src="range">
+            <div class="row">
+              <label class="lbl">起始</label><input id="intrFrom" class="num" type="number" value="1">
+              <label class="lbl">结束</label><input id="intrTo" class="num" type="number" value="1000">
+            </div>
+            <div class="row">
+              <label class="lbl">步长</label><input id="intrStep" class="num" type="number" value="1">
+              <label class="lbl">定宽</label><input id="intrPad" class="num" type="number" min="0" value="0">
+            </div>
+            <div class="row">
+              <label class="lbl">进制</label>
+              <select id="intrBase" class="mini-select">
+                <option value="10">十进制</option>
+                <option value="16">十六进制</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="intr-src hidden" data-src="charset">
+            <div class="row">
+              <label class="lbl">字符集</label><input id="intrCharset" class="wide" value="0123456789">
+            </div>
+            <div class="row">
+              <label class="lbl">长度</label><input id="intrMinLen" class="num" type="number" min="1" value="1">
+              <span class="meta">~</span>
+              <input id="intrMaxLen" class="num" type="number" min="1" value="4">
+            </div>
+          </div>
+
+          <details class="intr-more">
+            <summary>高级：前后缀</summary>
+            <div class="row">
+              <label class="lbl">前缀</label><input id="intrPrefix" class="wide" placeholder="可选，会拼在每条 payload 前面">
+            </div>
+            <div class="row">
+              <label class="lbl">后缀</label><input id="intrSuffix" class="wide" placeholder="可选，会拼在每条 payload 后面">
+            </div>
+          </details>
+          <p class="hint mono" id="intrCount">—</p>
+        </div>
+
+        <div class="card">
+          <h3>判定</h3>
+          <div class="row">
+            <label class="chk"><input type="checkbox" id="intrStatusDiff" checked> 状态码变化</label>
+            <label class="chk"><input type="checkbox" id="intrPersist" checked> 命中存 History</label>
+          </div>
+          <div class="row">
+            <label class="lbl">长度差 ≥</label>
+            <input id="intrLenDelta" class="num" type="number" min="0" value="0" title="0 表示不按长度判定">
+            <label class="lbl">连败停</label>
+            <input id="intrStopAfter" class="num" type="number" min="0" value="10" title="连续失败达到该次数自动停，0 表示不启用">
+          </div>
+          <div class="row">
+            <label class="lbl">关键字</label><input id="intrKeyword" class="wide" placeholder="响应体包含即命中">
+          </div>
+          <div class="row">
+            <label class="lbl">正则</label><input id="intrRegex" class="wide" placeholder="如 success|登录成功">
+          </div>
+          <label class="chk"><input type="checkbox" id="intrForce"> 超过 10 万条也照跑</label>
+          <p class="hint" style="margin-top:8px">基线取第一条成功响应。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="intr-results">
+      <div class="hist-toolbar">
+        <span class="pane-title">结果 <span class="badge" id="intrHitBadge">0</span></span>
+        <label class="chk"><input type="checkbox" id="intrOnlyHit"> 只看命中</label>
+        <input id="intrFilter" class="wide" placeholder="过滤 payload / 状态码 / 判定">
+        <span class="meta" id="intrResultInfo"></span>
+        <button class="btn" id="btnIntrClear">清空结果</button>
+      </div>
+      <div class="table-wrap">
+        <table class="hist-table intr-table">
+          <thead>
+            <tr><th class="c-id">#</th><th class="c-st">状态</th><th class="c-len">长度</th><th class="c-dur">耗时</th><th>Payload</th><th>判定</th><th></th></tr>
+          </thead>
+          <tbody id="intrBody">
+            <tr><td colspan="7" class="rp-empty">还没有结果</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
 </main>
 
 <div class="toast" id="toast"></div>
@@ -357,6 +509,25 @@
       <span class="hint" id="fileHint"></span>
     </div>
     <div class="file-list" id="fileList"></div>
+  </div>
+</div>
+
+<div class="modal hidden" id="intrDlg">
+  <div class="modal-box intr-dlg-box">
+    <div class="modal-head">
+      <span id="intrDlgTitle">结果详情</span>
+      <div class="modal-tools">
+        <div class="seg" id="intrDlgSeg">
+          <button class="active" data-view="req">请求</button>
+          <button data-view="resp">响应</button>
+        </div>
+        <button class="btn" id="btnIntrDlgCopy">复制</button>
+        <button class="btn" id="btnIntrDlgReplay">重放</button>
+        <button class="btn" id="btnIntrDlgClose">关闭</button>
+      </div>
+    </div>
+    <pre class="code-body intr-dlg-body" id="intrDlgBody"></pre>
+    <p class="hint" id="intrDlgNote"></p>
   </div>
 </div>
 
