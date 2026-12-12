@@ -28,7 +28,7 @@
 双击 `GoBurp.exe` 即可：会弹出一个控制台窗口，同时自动用默认浏览器打开控制台界面。
 
 ```
-  ◆  GoBurp v1.1.0 —— HTTP 发包 / 抓包工具
+  ◆  GoBurp v1.2.0 —— HTTP 发包 / 抓包工具
   ────────────────────────────────────────────
    控制台   http://127.0.0.1:8899/
    MCP      http://127.0.0.1:8899/mcp   （给其他 Agent 调用）
@@ -136,6 +136,44 @@ AAAA{{@file:978ac976}}A
 - 文件只存在内存（单文件上限 100MB、总计 512MB，超出按插入顺序淘汰），弹窗里能看到已缓存文件并可「点击重新插入」或「清空缓存」
 - 程序重启后缓存清空，旧报文里的占位符会失效，发送时给出「文件占位已失效…请重新拖入文件」的提示，而不是发一个残缺的包
 
+### Intruder —— 爆破
+
+把 Burp 里最常用的 Intruder 搬了过来：一条请求模板 + 一份 payload，批量打出去，按响应差异挑出可疑的那几条。
+
+**1. 圈出爆破位置**：在请求模板里用 `§` 把要替换的地方包起来，框里的原文就是默认值，可以圈多处：
+
+```
+POST /login HTTP/1.1
+Host: demo.com
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 30
+
+username=admin&password=§123456§
+```
+
+**2. 选 payload**：
+
+| 来源 | 写法 |
+| --- | --- |
+| 字典 | 一行一个，可直接把 `.txt` / `.csv` 拖进框里，也能从「插入文件」的缓存里导入；勾「去重」自动去掉重复行 |
+| 数字区间 | 起始 / 结束两个数字，按原始位宽零填充（`0001` → `0002`） |
+| 字符集 | 给定字符 + 最短 / 最长长度穷举，可加固定前后缀（如 `admin` + 枚举 + `@corp.com`） |
+
+**3. 选攻击方式**：
+
+- `sniper`：逐个位置替换、其余位置保持默认值，适合单点爆破（一个密码框）
+- `ram`：同一份 payload 同时填进所有位置，适合撞库、多字段同值
+
+**4. 跑**：并发（默认 10，上限 64）、每条之间的延迟、单请求超时可调；连续失败 N 次自动停（`stopAfter`，0 不启用），也可随时手动停。单任务硬上限 20 万条，超过 10 万条要勾「强制开跑」确认一次。
+
+**命中判定**：与模板直发的基线响应对比，可组合使用——状态码变化、响应长度差超过阈值、body 含关键字、body 匹配正则。命中的行会高亮，勾「只看命中」只留这些。
+
+**看报文**：点任意结果行弹出详情，分「请求 / 响应」两段，请求是**实际发出**的报文（`Content-Length` 已按真实 body 重算），可以复制，也可以一键重放；模板丢了（刷新过页面）也能重放。
+
+结果按字典 / 枚举的**原始序号**排序，并发跑完也是字典顺序，不会乱；命中会写进 History，来源标 `intruder`。
+
+[![Intruder：左边模板与结果，右边 payload 与判定](docs/screenshots/intruder.png)](https://raw.githubusercontent.com/funny-kill/GoBurp/main/docs/screenshots/intruder.png)
+
 ### Proxy —— 抓包代理
 
 - 一键启动 HTTP/HTTPS 中间人代理（默认 8080，可改端口、可开放局域网）
@@ -203,7 +241,7 @@ curl -s -X POST http://127.0.0.1:8899/mcp \
 
 ### 页签直达
 
-地址栏支持 `#repeater` / `#proxy` / `#history` / `#crypto` / `#mcp` 这样的锚点，切换页签时地址栏会跟着变，可以直接收藏某一页。
+地址栏支持 `#repeater` / `#intruder` / `#proxy` / `#history` / `#crypto` / `#mcp` 这样的锚点，切换页签时地址栏会跟着变，可以直接收藏某一页。
 
 ### 加解密 —— 编解码工具台
 
@@ -289,6 +327,7 @@ server.go    JSON API（send / build / parse / convert / crypto / file / proxy /
 convert.go   报文格式转换（JSON / 表单 / XML / cURL / 脚本 / 编码）
 crypto.go    加解密工具台（编码 / 哈希 / HMAC / 对称加密 / JWT）
 collide.go    Host 碰撞：字典清洗、标题提取、差异判定
+intruder.go   Intruder 爆破：§ 模板切分、payload 展开、并发调度、命中判定
 files.go      插入文件：内存文件缓存、报文占位符 {{@file:id}} 注入
 rawhttp.go   原始 HTTP 报文解析、序列化、收发
 proxy.go     MITM 代理、拦截队列、请求转发

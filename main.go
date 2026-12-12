@@ -20,7 +20,7 @@ import (
 var webFS embed.FS
 
 // appVersion 会出现在控制台横幅与 MCP 的 serverInfo 里，发版时同步改这里
-const appVersion = "1.1.0"
+const appVersion = "1.2.0"
 
 var (
 	dataDir  string
