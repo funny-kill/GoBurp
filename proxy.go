@@ -253,8 +253,42 @@ func (p *Proxy) serveHTTP(br *bufio.Reader, client net.Conn, scheme, defaultHost
 		sendRaw := raw
 		dropped := false
 		note := ""
+		source := "proxy"
+		var hitRule *BreakRule
 
-		if p.interceptOn.Load() && p.match(fullURL) {
+		// 断点注入：URL 命中规则时替换请求报文（可留空=不改请求）并/或修改响应（优先于手动拦截）
+		pathQuery := m.Target
+		if _, _, pq, e := m.TargetURL(scheme); e == nil {
+			pathQuery = pq
+		}
+		if rule := appBreak.Match(m.Method, hostport, pathQuery); rule != nil {
+			hitRule = rule
+			appBreak.Hit(rule.ID)
+			if strings.TrimSpace(rule.Raw) != "" {
+				if nr, nm, ns, nh, nurl, e := applyBreakTemplate(rule.Raw, scheme, hostport); e == nil {
+					sendRaw, m = nr, nm
+					scheme, hostport, fullURL = ns, nh, nurl
+					source = "breakpoint"
+					note = "断点替换"
+					if rule.Name != "" {
+						note += ": " + rule.Name
+					}
+				} else {
+					note = "断点模板无效: " + e.Error()
+					if rule.RespMode != "" && rule.RespMode != "none" {
+						source = "breakpoint" // 请求模板坏了，但响应修改仍要生效
+					}
+				}
+			} else {
+				source = "breakpoint"
+				note = "断点"
+				if rule.Name != "" {
+					note += ": " + rule.Name
+				}
+			}
+		}
+
+		if source == "proxy" && p.interceptOn.Load() && p.match(fullURL) {
 			pr := &PendingReq{
 				ID:     randID(),
 				Time:   time.Now().Format("15:04:05"),
@@ -305,7 +339,27 @@ func (p *Proxy) serveHTTP(br *bufio.Reader, client net.Conn, scheme, defaultHost
 		if ferr != nil {
 			body := "GoBurp 转发失败: " + ferr.Error()
 			respRaw = []byte("HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body)
-			note = "转发失败"
+			if note == "" {
+				note = "转发失败"
+			} else {
+				note += "，转发失败"
+			}
+		}
+
+		// 断点响应修改：拿到上游响应后，按规则替换整包响应或替换正文
+		if hitRule != nil && ferr == nil && !dropped && hitRule.RespMode != "" && hitRule.RespMode != "none" {
+			if nr, changed, e := applyBreakResp(respRaw, hitRule, m.Method); e != nil {
+				note += "，响应修改失败: " + e.Error()
+			} else if changed {
+				respRaw = nr
+				if hitRule.RespMode == "raw" {
+					note += "，整包响应已替换"
+				} else {
+					note += "，响应正文已替换"
+				}
+			} else {
+				note += "，响应未找到查找内容"
+			}
 		}
 
 		status, _, headers, body := decodeBody(respRaw)
@@ -316,7 +370,7 @@ func (p *Proxy) serveHTTP(br *bufio.Reader, client net.Conn, scheme, defaultHost
 		_ = reqBody
 
 		e := &HistEntry{
-			Source:   "proxy",
+			Source:   source,
 			Method:   m.Method,
 			URL:      fullURL,
 			Host:     hostport,

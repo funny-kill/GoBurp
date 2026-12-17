@@ -18,6 +18,7 @@
     <button class="tab" data-tab="history">History</button>
     <button class="tab" data-tab="crypto">加解密</button>
     <button class="tab" data-tab="mcp">MCP</button>
+    <button class="tab" data-tab="breakpoint">断点</button>
   </nav>
   <div class="topbar-right">
     <span class="pill off" id="proxyPill"><i class="dot"></i><span id="proxyPillText">代理未启动</span></span>
@@ -38,6 +39,7 @@
             <option value="http">http</option>
           </select>
           <input id="connectTo" class="connect-input" placeholder="连接目标（可选）" title="填 IP:端口 时 TCP 连到这里，Host 头保持报文里的域名；留空则按 Host 解析。">
+          <button class="btn toggle" id="btnWrap" title="长行自动折行显示，不再横向滚动（默认开启）">自动换行</button>
           <button class="btn" id="btnFormat" title="把请求头整理为标准 CRLF 格式">整理</button>
           <div class="menu-wrap">
             <button class="btn" id="btnConvert" title="把当前请求包转换成其它格式">转换 ▾</button>
@@ -179,6 +181,7 @@
       <select id="histSource" class="mini-select">
         <option value="">全部来源</option>
         <option value="proxy">Proxy</option>
+        <option value="breakpoint">断点</option>
         <option value="repeater">Repeater</option>
         <option value="intruder">Intruder</option>
         <option value="mcp">MCP</option>
@@ -298,6 +301,105 @@
         <p class="hint">Agent 看到的工具清单如下，调用时按 inputSchema 传参即可。</p>
         <div class="mcp-tools" id="mcpTools"></div>
       </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 断点（自动替换并发送） ============ -->
+  <section class="panel" id="panel-breakpoint">
+    <div class="bp-bar">
+      <label class="bp-master" title="总开关：关闭后所有断点规则都不生效">
+        <span>断点注入</span>
+        <input type="checkbox" id="bpOn" class="switch">
+      </label>
+      <span class="bp-sep"></span>
+      <button class="btn primary" id="btnBpNew">＋ 新建规则</button>
+      <span class="meta" id="bpStat"></span>
+      <span class="meta bp-bar-hint">代理运行时生效：URL 命中规则 → 替换请求报文并/或修改返回包，自动转发，不再进手动拦截</span>
+    </div>
+    <div class="bp-body">
+      <div class="bp-side">
+        <div class="pane-head">
+          <span class="pane-title">规则 <span class="badge" id="bpCount">0</span></span>
+          <span class="meta bp-order-hint">从上往下，先命中先用</span>
+        </div>
+        <div class="bp-rules" id="bpRules"></div>
+      </div>
+      <div class="bp-edit">
+        <div class="pane-head">
+          <span class="pane-title" id="bpEditTitle">规则编辑</span>
+          <div class="pane-tools">
+            <span class="meta" id="bpEditMeta"></span>
+          </div>
+        </div>
+        <div class="bp-form">
+          <div class="row">
+            <label class="lbl">备注名称</label>
+            <input id="bpName" class="wide" placeholder="可选，如：改登录参数">
+            <label class="chk"><input type="checkbox" id="bpEnabled" checked> 启用本规则</label>
+          </div>
+          <div class="row">
+            <label class="lbl">请求方法</label>
+            <select id="bpMethod" class="mini-select">
+              <option value="ANY">任意</option>
+              <option>GET</option>
+              <option>POST</option>
+              <option>PUT</option>
+              <option>PATCH</option>
+              <option>DELETE</option>
+              <option>HEAD</option>
+              <option>OPTIONS</option>
+            </select>
+            <label class="lbl">主机包含</label>
+            <input id="bpHost" class="wide" placeholder="可选，如 api.example.com；留空=任意主机">
+          </div>
+          <div class="row">
+            <label class="lbl">URL 路径</label>
+            <select id="bpMode" class="mini-select" title="怎么拿路径去比">
+              <option value="contains">包含</option>
+              <option value="prefix">前缀</option>
+              <option value="exact">完全相同</option>
+              <option value="glob">通配（* ?）</option>
+              <option value="regex">正则</option>
+            </select>
+            <input id="bpPath" class="wide mono" placeholder="路径 + 查询串，如 /api/login 或 /v1/user/*">
+          </div>
+          <div class="bp-tpl-row">
+            <div class="bp-tpl-head">
+              <span class="lbl">替换报文</span>
+              <span class="meta">命中后用它整包顶替原请求（留空 = 不改请求，只改下面的响应）；没写 Host 头时沿用原请求的 Host，Content-Length 会自动按实际 body 重算</span>
+            </div>
+            <textarea id="bpRaw" spellcheck="false" placeholder="POST /api/login HTTP/1.1&#10;Host: api.example.com&#10;Content-Type: application/x-www-form-urlencoded&#10;&#10;username=admin&password=123456&#10;&#10;（只改返回包时这里留空）"></textarea>
+          </div>
+          <div class="bp-resp-row">
+            <div class="bp-tpl-head">
+              <span class="lbl">响应修改</span>
+              <select id="bpRespMode" class="mini-select" title="命中 URL 后对服务端返回的响应怎么处理">
+                <option value="none">不修改响应</option>
+                <option value="body">正文查找替换</option>
+                <option value="raw">整包替换响应</option>
+              </select>
+              <span class="meta" id="bpRespHint">命中后自动把响应里的查找内容换成替换内容，并重算 Content-Length</span>
+            </div>
+            <div class="bp-resp-fields" id="bpRespBody">
+              <div class="bp-find-row">
+                <input id="bpRespFind" class="wide mono" placeholder="查找，如 {'aaa'='200'}" title="响应正文里要查找的原文；勾选「正则」时按正则表达式匹配">
+                <span class="bp-arrow">→</span>
+                <input id="bpRespRepl" class="wide mono" placeholder="替换为，如 {'aaa'='0'}" title="替换成的文本，留空表示删除匹配内容；正则模式可用 $1 引用分组">
+                <label class="chk" title="把查找内容当正则表达式；替换内容里 $1 $2 可引用分组"><input type="checkbox" id="bpRespRegex"> 正则</label>
+              </div>
+            </div>
+            <div class="bp-resp-fields hidden" id="bpRespRawWrap">
+              <textarea id="bpRespRaw" spellcheck="false" placeholder="HTTP/1.1 200 OK&#10;Content-Type: application/json&#10;&#10;{'aaa'='0'}"></textarea>
+            </div>
+          </div>
+          <div class="row bp-actions">
+            <button class="btn primary" id="btnBpSave">保存规则</button>
+            <button class="btn" id="btnBpFillReq" title="把 Repeater 页面当前编辑的报文填入这里">← 取 Repeater 报文</button>
+            <button class="btn danger" id="btnBpDelete">删除规则</button>
+            <span class="meta" id="bpDirty"></span>
+          </div>
+        </div>
       </div>
     </div>
   </section>

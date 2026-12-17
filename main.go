@@ -56,6 +56,7 @@ func main() {
 	appCA = ca
 	appStore = NewStore(800)
 	appProxy = NewProxy(ca, appStore)
+	appBreak.Load(filepath.Join(dataDir, "breakpoints.json"))
 
 	sub, err := fs.Sub(webFS, "web")
 	if err != nil {
@@ -127,7 +128,7 @@ func openBrowser(u string) {
 func logRequests(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if p != "/api/state" && p != "/api/intercept" {
+		if p != "/api/state" && p != "/api/intercept" && p != "/api/breakpoints" {
 			log.Printf("REQ %s %s", r.Method, p)
 		}
 		h.ServeHTTP(w, r)

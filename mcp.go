@@ -209,7 +209,7 @@ func mcpTools() []mcpTool {
 			Desc:  "列出 GoBurp 记录的请求（含 Proxy 抓到的与 Agent 发的），可按来源、URL 关键字过滤。",
 			Schema: objSchema(map[string]any{
 				"limit":  intProp("最多返回多少条，默认 20", 20),
-				"source": enumProp("按来源过滤", []string{"all", "repeater", "proxy", "intruder", "mcp"}),
+				"source": enumProp("按来源过滤", []string{"all", "repeater", "proxy", "breakpoint", "intruder", "mcp"}),
 				"query":  strProp("URL / Host 关键字，模糊匹配"),
 			}),
 			Run: toolHistoryList,

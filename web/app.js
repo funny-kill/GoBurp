@@ -224,6 +224,21 @@ function switchTab(name) {
   if (location.hash.slice(1) !== name) history.replaceState(null, '', '#' + name);
   if (name === 'history') loadHistory();
   if (name === 'mcp') loadMcpInfo();
+  if (name === 'breakpoint') bpLoad();
+}
+
+/* ---------------- 自动换行 ---------------- */
+
+// 放到 body 的 class 上，Repeater / 拦截编辑 / 断点替换报文 / 加解密 / Intruder 的文本框统一生效
+function applyWrap(on) {
+  document.body.classList.toggle('wrap-on', !!on);
+  const b = $('#btnWrap');
+  if (!b) return;
+  b.classList.toggle('toggle-on', !!on);
+  b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  b.title = on
+    ? '自动换行：开（长行折行显示，点击改为横向滚动）'
+    : '自动换行：关（长行横向滚动，点击改为自动折行）';
 }
 
 /* ---------------- Repeater ---------------- */
@@ -574,6 +589,17 @@ async function runCrypto() {
   }
 }
 
+// 把一段文本送到「加解密」页的输入区并切过去
+function cryptoSetInput(text, label) {
+  switchTab('crypto');
+  $('#cryptoIn').value = text;
+  $('#cryptoInMeta').textContent = text.length + ' 字符';
+  $('#cryptoOut').value = '';
+  $('#cryptoOutMeta').textContent = '';
+  $('#cryptoIn').focus();
+  toast(`已把${label}送到加解密（${text.length} 字符）`);
+}
+
 /* ---------------- 代理 ---------------- */
 
 function updateProxyUI(p) {
@@ -659,6 +685,7 @@ async function pollOnce() {
     if (st.caPath) $('#caPath').textContent = st.caPath;
     const it = await api('/api/intercept');
     renderPending(it.items);
+    if ($('#panel-breakpoint').classList.contains('active')) bpPoll();
   } catch { /* ignore */ }
 }
 
@@ -997,6 +1024,16 @@ function init() {
     applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
   });
 
+  // 自动换行开关（全局生效，默认开启）
+  const wrapPref = localStorage.getItem('goburp-wrap');
+  applyWrap(wrapPref !== '0');
+  $('#btnWrap').addEventListener('click', () => {
+    const on = !document.body.classList.contains('wrap-on');
+    applyWrap(on);
+    localStorage.setItem('goburp-wrap', on ? '1' : '0');
+    toast(on ? '已开启自动换行' : '已关闭自动换行（长行改为横向滚动）');
+  });
+
   // Repeater
   const savedReq = localStorage.getItem('goburp-req');
   if (savedReq) $('#reqEditor').value = savedReq;
@@ -1230,6 +1267,7 @@ function init() {
   // MCP 页：复制接入地址，点代码块也能复制
   $('#btnCopyMcp').addEventListener('click', () => copyText($('#mcpEndpoint').textContent, '已复制接入地址'));
   panelMcpInit();
+  bpInit();
 
   // 轮询
   pollOnce();
@@ -1264,15 +1302,60 @@ const CTX_OPS = [
 ];
 
 let ctxSel = null; // {ta, s, en} 右键那一刻的选区，防止点菜单后选区丢失
+let ctxHist = null; // 历史页右键的记录 id
 
 function ctxHide() {
   $('#ctxMenu').classList.add('hidden');
   ctxSel = null;
+  ctxHist = null;
+  $$('#histBody tr.ctx-on').forEach(tr => tr.classList.remove('ctx-on'));
+}
+
+function ctxPlace(e) {
+  const menu = $('#ctxMenu');
+  menu.style.left = '0px';
+  menu.style.top = '0px';
+  const r = menu.getBoundingClientRect();
+  let x = e.clientX, y = e.clientY;
+  if (x + r.width > innerWidth - 8) x = Math.max(8, innerWidth - r.width - 8);
+  if (y + r.height > innerHeight - 8) y = Math.max(8, innerHeight - r.height - 8);
+  menu.style.left = x + 'px';
+  menu.style.top = y + 'px';
+  e.preventDefault();
+}
+
+// 历史页流量右键：发送到断点 / 重发 / 发送到加解密
+function ctxShowHist(e, tr) {
+  const id = Number(tr.dataset.id);
+  if (!id) return;
+  ctxSel = null;
+  ctxHist = id;
+  $$('#histBody tr.ctx-on').forEach(x => x.classList.remove('ctx-on'));
+  tr.classList.add('ctx-on');
+
+  let html = '<div class="ctx-grid">';
+  html += '<button data-hact="bp" class="ctx-wide" title="套用为断点规则：自动填好方法 / 主机 / 路径与替换报文">发送到断点</button>';
+  html += '<button data-hact="resend" class="ctx-wide" title="按当时实际发出的报文再发一次">重发</button>';
+  html += '</div><div class="ctx-sep"></div>';
+  html += '<div class="ctx-sec">发送到加解密</div>';
+  html += '<div class="ctx-grid">';
+  html += '<button data-hact="crypto-req" title="请求体文本填入加解密输入区">请求体</button>';
+  html += '<button data-hact="crypto-resp" title="响应体文本填入加解密输入区">响应体</button>';
+  html += '</div>';
+
+  const menu = $('#ctxMenu');
+  menu.classList.add('narrow');
+  menu.innerHTML = html;
+  menu.classList.remove('hidden');
+  ctxPlace(e);
 }
 
 function ctxShow(e) {
+  const tr = e.target && e.target.closest ? e.target.closest('#histBody tr[data-id]') : null;
+  if (tr) { ctxShowHist(e, tr); return; }
   const ta = e.target && e.target.closest ? e.target.closest('textarea') : null;
   if (!ta || ta.readOnly) return; // 非输入区继续用浏览器原生菜单
+  ctxHist = null;
   const s = ta.selectionStart, en = ta.selectionEnd;
   const has = en > s;
   ctxSel = { ta, s, en };
@@ -1297,18 +1380,10 @@ function ctxShow(e) {
   html += '</div>';
 
   const menu = $('#ctxMenu');
+  menu.classList.remove('narrow');
   menu.innerHTML = html;
-  menu.style.left = '0px';
-  menu.style.top = '0px';
   menu.classList.remove('hidden');
-
-  const r = menu.getBoundingClientRect();
-  let x = e.clientX, y = e.clientY;
-  if (x + r.width > innerWidth - 8) x = Math.max(8, innerWidth - r.width - 8);
-  if (y + r.height > innerHeight - 8) y = Math.max(8, innerHeight - r.height - 8);
-  menu.style.left = x + 'px';
-  menu.style.top = y + 'px';
-  e.preventDefault();
+  ctxPlace(e);
 }
 
 // 替换选区：优先走 execCommand，保留浏览器撤销栈并自动触发 input 事件
@@ -1326,7 +1401,15 @@ function ctxReplace(ta, text, s, en, keepSel) {
 
 async function ctxRun(ev) {
   const b = ev.target.closest('button');
-  if (!b || !ctxSel) return;
+  if (!b) return;
+  const hact = b.dataset.hact;
+  if (hact) {
+    const id = ctxHist;
+    ctxHide();
+    if (id) await ctxRunHist(hact, id);
+    return;
+  }
+  if (!ctxSel) return;
   const { ta, s, en } = ctxSel;
   const sel = ta.value.slice(s, en);
   const act = b.dataset.act, op = b.dataset.op;
@@ -1359,6 +1442,40 @@ async function ctxRun(ev) {
     } catch (err) { toast(err.message, true); }
     ctxHide();
   }
+}
+
+async function ctxRunHist(act, id) {
+  try {
+    if (act === 'resend') {
+      toast('正在重发 #' + id + '…');
+      const r = await api('/api/history/resend', { id });
+      if (!r.ok && !r.status) { toast('重发失败：' + (r.error || '未知错误'), true); return; }
+      toast(`重发 #${id} → HTTP ${r.status || '-'} · ${fmtBytes(r.bodyLen || 0)} · ${(r.durationMs || 0).toFixed(0)} ms`);
+      loadHistory();
+      return;
+    }
+    const d = await api('/api/history/detail?id=' + encodeURIComponent(id));
+    if (!d.ok) { toast(d.error || '读取记录失败', true); return; }
+    if (act === 'bp') {
+      const raw = bytesToText(b64ToBytes(d.reqB64));
+      if (!raw.trim()) { toast('该记录没有请求报文', true); return; }
+      bpSendFromHistory(raw, id);
+      return;
+    }
+    if (act === 'crypto-req') {
+      const raw = bytesToText(b64ToBytes(d.reqB64));
+      const mm = raw.match(/\r?\n\r?\n/);
+      const body = mm ? raw.slice(mm.index + mm[0].length) : '';
+      if (!body) { toast('这条请求没有请求体，可试试「响应体」', true); return; }
+      cryptoSetInput(body, '请求体');
+      return;
+    }
+    if (act === 'crypto-resp') {
+      const body = bytesToText(b64ToBytes(d.bodyB64));
+      if (!body) { toast('这条记录没有响应体', true); return; }
+      cryptoSetInput(body, '响应体');
+    }
+  } catch (e) { toast(e.message, true); }
 }
 
 function initCtxMenu() {
@@ -1527,6 +1644,369 @@ function initFileModal() {
 }
 
 document.addEventListener('DOMContentLoaded', initFileModal);
+
+/* ---------------- 断点（URL 命中自动替换报文并发送） ---------------- */
+
+const bpState = { on: false, rules: [], selId: null, dirty: false };
+const BP_MODES = { contains: '包含', prefix: '前缀', exact: '完全相同', glob: '通配', regex: '正则' };
+
+function bpRenderStat() {
+  const rules = bpState.rules;
+  const en = rules.filter(r => r.enabled).length;
+  const hits = rules.reduce((a, r) => a + (r.hits || 0), 0);
+  const running = !!(state.proxy && state.proxy.running);
+  const parts = [];
+  if (!running) parts.push('代理未启动');
+  parts.push(`规则 ${rules.length} 条（启用 ${en}）`);
+  parts.push(`命中 ${hits} 次`);
+  $('#bpStat').textContent = parts.join(' · ');
+  $('#bpStat').style.color = running ? '' : 'var(--yellow)';
+  $('#bpOn').checked = !!bpState.on;
+  $('#bpCount').textContent = rules.length;
+}
+
+function bpRenderEditMeta() {
+  const r = bpState.rules.find(x => x.id === bpState.selId);
+  if (!r) {
+    $('#bpEditMeta').textContent = bpState.selId ? '' : '新规则（尚未保存）';
+    return;
+  }
+  $('#bpEditMeta').textContent = (r.hits ? `命中 ${r.hits} 次` : '尚未命中') + (r.lastHit ? ` · 最近 ${r.lastHit}` : '');
+}
+
+function bpRuleHtml(r, idx, total) {
+  const name = r.name ? escapeHtml(r.name) : '（未命名）';
+  const method = (r.method || 'ANY').toUpperCase();
+  const host = r.host ? ' · ' + escapeHtml(r.host) : '';
+  const hitTitle = r.lastHit ? ` title="最近命中 ${escapeHtml(r.lastHit)}"` : '';
+  const hits = r.hits
+    ? `<span class="th on"${hitTitle}>命中 ${r.hits} 次</span>`
+    : '<span class="th">未命中</span>';
+  const mode = BP_MODES[r.mode] || r.mode || '包含';
+  const rm = r.respMode || 'none';
+  const respTag = rm === 'none'
+    ? ''
+    : `<span class="bp-resp-tag" title="${rm === 'raw' ? '命中后整包替换响应' : '命中后替换响应正文'}">改响应</span>`;
+  return `<div class="bp-rule ${r.id === bpState.selId ? 'sel' : ''} ${r.enabled ? '' : 'off'}" data-id="${escapeHtml(r.id)}">
+    <div class="bp-rule-main">
+      <div class="line1"><span class="m">${escapeHtml(method)}</span><span class="p" title="${escapeHtml(mode + '匹配：' + r.path)}">${escapeHtml(r.path)}</span></div>
+      <div class="t"><span class="tl">${name}${host}${respTag}</span>${hits}</div>
+    </div>
+    <div class="bp-rule-ops">
+      <input type="checkbox" class="switch sm bp-row-en" data-act="toggle" ${r.enabled ? 'checked' : ''} title="${r.enabled ? '点击停用该规则' : '点击启用该规则'}">
+      <button data-act="up" title="上移（更早匹配）" ${idx === 0 ? 'disabled' : ''}>↑</button>
+      <button data-act="down" title="下移（更晚匹配）" ${idx === total - 1 ? 'disabled' : ''}>↓</button>
+    </div>
+  </div>`;
+}
+
+function bpRenderList() {
+  bpRenderStat();
+  const box = $('#bpRules');
+  if (!bpState.rules.length) {
+    box.innerHTML = '<div class="empty-tip">还没有断点规则<br>点上方「＋ 新建规则」：填 URL 路径，再写好要替换的请求报文和/或响应修改</div>';
+    bpRenderEditMeta();
+    return;
+  }
+  box.innerHTML = bpState.rules.map((r, i) => bpRuleHtml(r, i, bpState.rules.length)).join('');
+  bpRenderEditMeta();
+}
+
+function bpSyncRespFields() {
+  const mode = $('#bpRespMode').value || 'none';
+  $('#bpRespBody').classList.toggle('hidden', mode !== 'body');
+  $('#bpRespRawWrap').classList.toggle('hidden', mode !== 'raw');
+  const hint = $('#bpRespHint');
+  if (hint) {
+    hint.textContent = mode === 'body'
+      ? '命中后自动把响应正文里的查找内容换成替换内容（可勾选正则，替换里用 $1 引用分组），并重算 Content-Length'
+      : mode === 'raw'
+        ? '命中后先转发请求，再把上游返回的响应整包换成这里的报文（状态行 / 头 / 正文都可改，Content-Length 自动重算）'
+        : '不修改返回包；要改返回包时选「正文查找替换」或「整包替换响应」';
+  }
+}
+
+function bpFillForm(r) {
+  $('#bpName').value = r ? (r.name || '') : '';
+  $('#bpEnabled').checked = r ? !!r.enabled : true;
+  $('#bpMethod').value = r ? ((r.method || 'ANY').toUpperCase()) : 'ANY';
+  if (!$('#bpMethod').value) $('#bpMethod').value = 'ANY';
+  $('#bpHost').value = r ? (r.host || '') : '';
+  $('#bpMode').value = r ? (r.mode || 'contains') : 'contains';
+  $('#bpPath').value = r ? (r.path || '') : '';
+  $('#bpRaw').value = r ? (r.raw || '') : '';
+  const rm = r && r.respMode ? r.respMode : 'none';
+  $('#bpRespMode').value = rm;
+  if (!$('#bpRespMode').value) $('#bpRespMode').value = 'none';
+  $('#bpRespFind').value = r ? (r.respFind || '') : '';
+  $('#bpRespRepl').value = r ? (r.respRepl || '') : '';
+  $('#bpRespRegex').checked = !!(r && r.respRegex);
+  $('#bpRespRaw').value = r ? (r.respRaw || '') : '';
+  bpSyncRespFields();
+  $('#bpEditTitle').textContent = r ? ('编辑规则' + (r.name ? ' · ' + r.name : '')) : '新建规则';
+  $('#btnBpDelete').disabled = !(r && r.id);
+  bpState.dirty = false;
+  $('#bpDirty').textContent = '';
+  bpRenderEditMeta();
+}
+
+async function bpLoad() {
+  try {
+    const d = await api('/api/breakpoints');
+    if (!d.ok) return;
+    bpState.on = !!d.on;
+    bpState.rules = d.rules || [];
+    if (bpState.selId && !bpState.rules.some(r => r.id === bpState.selId)) {
+      bpState.selId = null;
+      bpFillForm(null);
+    }
+    bpRenderList();
+  } catch (e) { toast(e.message, true); }
+}
+
+let bpPollBusy = false;
+async function bpPoll() {
+  if (bpPollBusy) return;
+  bpPollBusy = true;
+  try {
+    const d = await api('/api/breakpoints');
+    bpPollBusy = false;
+    if (!d.ok) return;
+    const rules = d.rules || [];
+    const sig = (rs) => JSON.stringify(rs.map(r => [r.id, r.name, r.enabled, r.method, r.host, r.path, r.mode, r.hits || 0, r.lastHit || '', r.raw || '', r.respMode || '', r.respFind || '', r.respRepl || '', !!r.respRegex, r.respRaw || '']));
+    if (!!d.on === !!bpState.on && sig(rules) === sig(bpState.rules)) return;
+    bpState.on = !!d.on;
+    bpState.rules = rules;
+    if (bpState.selId && !rules.some(r => r.id === bpState.selId)) {
+      bpState.selId = null;
+      if (!bpState.dirty) bpFillForm(null);
+    }
+    bpRenderList();
+  } catch { bpPollBusy = false; }
+}
+
+function bpMarkDirty() {
+  if (!bpState.dirty) {
+    bpState.dirty = true;
+    $('#bpDirty').textContent = '有未保存的修改';
+  }
+}
+
+function bpNew() {
+  if (bpState.dirty && bpState.selId && !confirm('当前规则有未保存的修改，放弃并新建？')) return;
+  bpState.selId = null;
+  bpFillForm(null);
+  bpRenderList();
+  $('#bpName').focus();
+}
+
+function bpSelect(id) {
+  if (id === bpState.selId) return;
+  if (bpState.dirty && bpState.selId && !confirm('当前规则有未保存的修改，放弃并切换？')) return;
+  const r = bpState.rules.find(x => x.id === id);
+  if (!r) return;
+  bpState.selId = id;
+  bpFillForm(r);
+  bpRenderList();
+}
+
+async function bpSave() {
+  const body = {
+    id: bpState.selId || '',
+    name: $('#bpName').value.trim(),
+    enabled: $('#bpEnabled').checked,
+    method: $('#bpMethod').value,
+    host: $('#bpHost').value.trim(),
+    mode: $('#bpMode').value,
+    path: $('#bpPath').value.trim(),
+    raw: $('#bpRaw').value,
+    respMode: $('#bpRespMode').value || 'none',
+    respFind: $('#bpRespFind').value,
+    respRepl: $('#bpRespRepl').value,
+    respRegex: $('#bpRespRegex').checked,
+    respRaw: $('#bpRespRaw').value,
+  };
+  if (!body.path) { toast('URL 路径不能为空', true); $('#bpPath').focus(); return; }
+  if (!body.raw.trim() && body.respMode === 'none') { toast('替换报文与响应修改不能都空：只改返回包时，请在「响应修改」里选一种方式', true); $('#bpRespMode').focus(); return; }
+  if (body.respMode === 'body' && !body.respFind) { toast('请填写响应正文里要查找的内容', true); $('#bpRespFind').focus(); return; }
+  if (body.respMode === 'raw' && !body.respRaw.trim()) { toast('请填写整包响应模板（首行如 HTTP/1.1 200 OK）', true); $('#bpRespRaw').focus(); return; }
+  try {
+    const d = await api('/api/breakpoints/save', body);
+    if (!d.ok) { toast(d.error || '保存失败', true); return; }
+    bpState.rules = d.rules || [];
+    bpState.selId = d.rule.id;
+    bpFillForm(d.rule);
+    bpRenderList();
+    toast(body.id ? '规则已更新' : '规则已新建');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function bpDelete() {
+  const id = bpState.selId;
+  if (!id) return;
+  const r = bpState.rules.find(x => x.id === id);
+  if (!confirm(`删除规则${r && r.name ? '「' + r.name + '」' : ''}？`)) return;
+  try {
+    const d = await api('/api/breakpoints/delete', { id });
+    if (!d.ok) { toast(d.error || '删除失败', true); return; }
+    bpState.rules = d.rules || [];
+    const first = bpState.rules[0] || null;
+    bpState.selId = first ? first.id : null;
+    bpFillForm(first);
+    bpRenderList();
+    toast('规则已删除');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function bpMove(id, dir) {
+  try {
+    const d = await api('/api/breakpoints/move', { id, dir });
+    if (!d.ok) { toast(d.error || '移动失败', true); return; }
+    bpState.rules = d.rules || [];
+    bpRenderList();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function bpToggleRule(id, enabled) {
+  const r = bpState.rules.find(x => x.id === id);
+  if (!r) return;
+  try {
+    const d = await api('/api/breakpoints/save', { ...r, enabled });
+    if (!d.ok) { toast(d.error || '操作失败', true); bpRenderList(); return; }
+    bpState.rules = d.rules || [];
+    if (bpState.selId === id && !bpState.dirty) $('#bpEnabled').checked = enabled;
+    bpRenderList();
+    toast(enabled ? '规则已启用' : '规则已停用');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function bpToggleOn(on) {
+  try {
+    const d = await api('/api/breakpoints/config', { on });
+    if (!d.ok) { toast(d.error || '操作失败', true); $('#bpOn').checked = !!bpState.on; return; }
+    bpState.on = !!d.on;
+    bpState.rules = d.rules || [];
+    bpRenderList();
+    toast(bpState.on ? '断点注入已开启' : '断点注入已关闭');
+  } catch (e) { toast(e.message, true); $('#bpOn').checked = !!bpState.on; }
+}
+
+// 从报文里提取能自动填进匹配条件的三项：方法 / Host / 路径+查询串
+function bpParseReq(raw) {
+  const text = String(raw || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const head = text.split('\n\n')[0] || '';
+  const lines = head.split('\n');
+  const first = (lines.shift() || '').trim();
+  const m = first.match(/^([A-Za-z][A-Za-z0-9_-]*)\s+(\S+)(?:\s+HTTP\/[\d.]+)?$/);
+  let method = '', target = '', host = '';
+  if (m) { method = m[1].toUpperCase(); target = m[2]; }
+  for (const ln of lines) {
+    const mm = ln.match(/^\s*host\s*:\s*(.+?)\s*$/i);
+    if (mm) { host = mm[1]; break; }
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) {
+    try {
+      const u = new URL(target);
+      if (!host) host = u.host;
+      target = u.pathname + u.search;
+    } catch { target = ''; }
+  }
+  if (target && !target.startsWith('/')) target = ''; // CONNECT host:443 / OPTIONS * 之类不当路径
+  return { method, host, path: target };
+}
+
+// 把报文填进断点表单：替换报文 + 上面的匹配条件（方法 / 主机包含 / URL 路径 / 匹配方式）
+function bpFillFromRaw(raw, opts) {
+  const o = opts || {};
+  $('#bpRaw').value = raw;
+  const info = bpParseReq(raw);
+  const sel = $('#bpMethod');
+  if (info.method && [...sel.options].some(x => x.value === info.method)) sel.value = info.method;
+  else sel.value = 'ANY';
+  $('#bpHost').value = info.host || '';
+  if (info.path) {
+    $('#bpPath').value = info.path;
+    $('#bpMode').value = 'contains';
+  }
+  if (!bpState.selId || !$('#bpName').value.trim() || o.resetName) {
+    const p = (info.path || '').split('?')[0];
+    $('#bpName').value = [info.method, p].filter(Boolean).join(' ').slice(0, 48);
+  }
+  bpMarkDirty();
+  return info;
+}
+
+// toast 里只显示路径部分，太长截断，避免提示条铺满整屏
+function bpShortPath(p, n) {
+  p = String(p || '').split('?')[0];
+  return p.length > n ? p.slice(0, n) + '…' : p;
+}
+
+function bpFromReq() {
+  const raw = $('#reqEditor') ? $('#reqEditor').value : '';
+  if (!raw.trim()) { toast('Repeater 里没有报文，先去 Repeater 写好或粘一条', true); return; }
+  const info = bpFillFromRaw(raw);
+  const where = [info.method, info.host, bpShortPath(info.path, 40)].filter(Boolean).join(' ');
+  if (where) toast('已填入报文并自动匹配：' + where);
+  else toast('已填入报文（首行不是标准请求行，匹配条件请手动填）', true);
+}
+
+// 历史右键「发送到断点」：新开一条未保存规则并自动带好匹配条件
+function bpSendFromHistory(raw, fromId) {
+  if (bpState.dirty && bpState.selId && !confirm('当前规则有未保存的修改，放弃并发送到断点？')) return false;
+  bpState.selId = null;
+  bpFillForm(null);
+  bpRenderList();
+  const info = bpFillFromRaw(raw, { resetName: true });
+  if (!$('#bpName').value.trim()) $('#bpName').value = '流量 #' + fromId;
+  switchTab('breakpoint');
+  const where = [info.method, info.host, bpShortPath(info.path, 40)].filter(Boolean).join(' ');
+  const warn = bpState.on ? '' : '（总开关未开）';
+  toast('已发送到断点' + (where ? '：' + where : '') + '，保存后生效' + warn);
+  return true;
+}
+
+function bpInit() {
+  ['bpName', 'bpEnabled', 'bpMethod', 'bpHost', 'bpMode', 'bpPath', 'bpRaw',
+    'bpRespMode', 'bpRespFind', 'bpRespRepl', 'bpRespRegex', 'bpRespRaw'].forEach(id => {
+    const el = $('#' + id);
+    el.addEventListener('input', bpMarkDirty);
+    el.addEventListener('change', bpMarkDirty);
+  });
+  $('#bpRespMode').addEventListener('change', bpSyncRespFields);
+  const bpSaveKeys = (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); bpSave(); }
+  };
+  $('#bpRaw').addEventListener('keydown', bpSaveKeys);
+  $('#bpRespRaw').addEventListener('keydown', bpSaveKeys);
+  $('#bpRespFind').addEventListener('keydown', bpSaveKeys);
+  $('#bpRespRepl').addEventListener('keydown', bpSaveKeys);
+  $('#bpOn').addEventListener('change', (e) => bpToggleOn(e.target.checked));
+  $('#btnBpNew').addEventListener('click', bpNew);
+  $('#btnBpSave').addEventListener('click', bpSave);
+  $('#btnBpDelete').addEventListener('click', bpDelete);
+  $('#btnBpFillReq').addEventListener('click', bpFromReq);
+  $('#bpRules').addEventListener('click', (e) => {
+    const row = e.target.closest('.bp-rule');
+    if (!row) return;
+    const act = e.target.closest('[data-act]');
+    if (act) {
+      e.stopPropagation();
+      const a = act.dataset.act;
+      if (a === 'up') bpMove(row.dataset.id, -1);
+      else if (a === 'down') bpMove(row.dataset.id, 1);
+      return;
+    }
+    bpSelect(row.dataset.id);
+  });
+  $('#bpRules').addEventListener('change', (e) => {
+    const el = e.target.closest('.bp-row-en');
+    if (!el) return;
+    const row = el.closest('.bp-rule');
+    bpToggleRule(row.dataset.id, el.checked);
+  });
+  bpLoad();
+}
 
 /* ---------------- Intruder（爆破） ---------------- */
 

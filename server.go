@@ -246,6 +246,46 @@ func registerAPI(mux *http.ServeMux) {
 		})
 	})
 
+	// 重发历史里的某条请求：直接按当时实际发出的报文再打一次（不切页签）
+	mux.HandleFunc("POST /api/history/resend", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ID int64 `json:"id"`
+		}
+		if err := readJSON(r, &in); err != nil {
+			fail(w, 400, "参数错误: "+err.Error())
+			return
+		}
+		e := appStore.Get(in.ID)
+		if e == nil {
+			fail(w, 404, "记录不存在")
+			return
+		}
+		if len(e.ReqRaw) == 0 {
+			fail(w, 400, "这条记录没有保存请求报文，无法重发")
+			return
+		}
+		up, _ := appProxy.upstream.Load().(string)
+		res := DoRequest(e.ReqRaw, e.Scheme, 30*time.Second, up, "")
+		if res.OK {
+			appStore.Add(&HistEntry{
+				Source:   "repeater",
+				Method:   e.Method,
+				URL:      res.URL,
+				Host:     res.Host,
+				Scheme:   res.Scheme,
+				Status:   res.Status,
+				Mime:     res.ContentType,
+				Length:   res.BodyLen,
+				Duration: int64(res.DurationMs),
+				Note:     "重发 #" + strconv.FormatInt(e.ID, 10),
+				ReqRaw:   append([]byte(nil), e.ReqRaw...),
+				RespRaw:  res.RawBytes,
+				RespBody: res.RespBody,
+			})
+		}
+		writeJSON(w, res)
+	})
+
 	mux.HandleFunc("POST /api/history/clear", func(w http.ResponseWriter, r *http.Request) {
 		appStore.Clear()
 		writeJSON(w, map[string]any{"ok": true})
@@ -327,6 +367,71 @@ func registerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/intercept/forwardall", func(w http.ResponseWriter, r *http.Request) {
 		n := appProxy.ForwardAll()
 		writeJSON(w, map[string]any{"ok": true, "count": n})
+	})
+
+	// ---------- 断点注入 ----------
+	mux.HandleFunc("GET /api/breakpoints", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"ok": true, "on": appBreak.On(), "rules": appBreak.List()})
+	})
+
+	mux.HandleFunc("POST /api/breakpoints/config", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			On *bool `json:"on"`
+		}
+		if err := readJSON(r, &in); err != nil {
+			fail(w, 400, "参数错误: "+err.Error())
+			return
+		}
+		if in.On != nil {
+			appBreak.SetOn(*in.On)
+		}
+		writeJSON(w, map[string]any{"ok": true, "on": appBreak.On(), "rules": appBreak.List()})
+	})
+
+	mux.HandleFunc("POST /api/breakpoints/save", func(w http.ResponseWriter, r *http.Request) {
+		// 不传 enabled 时默认启用（JSON 里没这个字段就不会覆盖预设的 true）
+		in := BreakRule{Enabled: true}
+		if err := readJSON(r, &in); err != nil {
+			fail(w, 400, "参数错误: "+err.Error())
+			return
+		}
+		rule, err := appBreak.Save(in)
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "rule": rule, "rules": appBreak.List()})
+	})
+
+	mux.HandleFunc("POST /api/breakpoints/delete", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := readJSON(r, &in); err != nil {
+			fail(w, 400, "参数错误: "+err.Error())
+			return
+		}
+		if err := appBreak.Delete(in.ID); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "rules": appBreak.List()})
+	})
+
+	mux.HandleFunc("POST /api/breakpoints/move", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ID  string `json:"id"`
+			Dir int    `json:"dir"`
+		}
+		if err := readJSON(r, &in); err != nil {
+			fail(w, 400, "参数错误: "+err.Error())
+			return
+		}
+		if err := appBreak.Move(in.ID, in.Dir); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "rules": appBreak.List()})
 	})
 
 	// ---------- 爆破（Intruder） ----------
