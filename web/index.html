@@ -83,6 +83,7 @@
           <button data-view="headers">Headers</button>
           <button data-view="render">Render</button>
         </div>
+        <button class="btn xs" id="btnSensitive" title="从响应正文提取手机号、身份证号、邮箱等敏感信息">敏感信息</button>
         <button class="icon-btn sm" id="btnCopyResp" title="复制当前视图内容">⧉</button>
       </div>
       <div class="resp-body">
@@ -122,8 +123,10 @@
         </div>
         <div class="row">
           <label class="lbl">上游代理</label>
-          <input id="upstreamInput" class="wide" placeholder="可选，如 127.0.0.1:7890">
+          <input id="upstreamInput" class="wide" placeholder="留空使用代理池；也可临时填单条，如 socks5h://user:pass@192.0.2.10:1080">
+          <button class="btn" id="btnProxyPool" title="管理上游代理池（HTTP / HTTPS / SOCKS4 / SOCKS5）">代理池 <span class="pool-badge" id="poolBadge">0</span></button>
         </div>
+        <p class="hint" id="poolStatus">未配置上游代理池</p>
       </div>
 
       <div class="card">
@@ -186,6 +189,9 @@
         <option value="intruder">Intruder</option>
         <option value="mcp">MCP</option>
       </select>
+      <button class="btn" id="btnExportHist" title="把全部历史（含请求 / 响应原文）导出为项目文件">导出项目</button>
+      <button class="btn" id="btnImportHist" title="导入项目文件，也可以直接把 .json 文件拖进本页">导入项目</button>
+      <input type="file" id="histImportFile" class="hidden" accept=".json,application/json">
       <button class="btn" id="btnRefreshHist">刷新</button>
       <button class="btn danger" id="btnClearHist">清空</button>
       <span class="meta" id="histCount"></span>
@@ -197,6 +203,12 @@
         </thead>
         <tbody id="histBody"></tbody>
       </table>
+    </div>
+    <div class="hist-drop-mask" id="histDropMask">
+      <div class="hist-drop-box">
+        <strong>松开鼠标导入项目</strong>
+        <span>把导出的 GoBurp 项目 JSON 文件拖到这里</span>
+      </div>
     </div>
   </section>
 
@@ -644,6 +656,107 @@
     </div>
     <pre id="codeBody" class="code-body"></pre>
     <p class="hint" id="codeNote"></p>
+  </div>
+</div>
+
+<div class="modal hidden" id="sensModal">
+  <div class="modal-box sens-box">
+    <div class="modal-head">
+      <span>敏感信息 <span class="sens-total" id="sensTotal">0 条</span></span>
+      <div class="modal-tools">
+        <button class="btn" id="btnCopySens">复制 JSON</button>
+        <button class="btn" id="btnCloseSens">关闭</button>
+      </div>
+    </div>
+    <div class="sens-tabs" id="sensTabs"></div>
+    <div class="sens-table-wrap" id="sensTableWrap">
+      <table class="sens-table">
+        <thead><tr><th class="sens-idx">#</th><th>信息</th></tr></thead>
+        <tbody id="sensRows"></tbody>
+      </table>
+      <div class="sens-empty hidden" id="sensEmpty"></div>
+    </div>
+    <pre id="sensJson" class="code-body hidden"></pre>
+    <div class="sens-search" id="sensSearchBar">
+      <input id="sensSearch" placeholder="搜索（支持正则）" autocomplete="off" spellcheck="false">
+      <span class="sens-search-info" id="sensSearchInfo"></span>
+    </div>
+  </div>
+</div>
+
+<div class="modal hidden" id="poolModal">
+  <div class="modal-box pool-box">
+    <div class="modal-head">
+      <span>上游代理池 <span class="sens-total" id="poolTotal">0/0 启用</span></span>
+      <div class="modal-tools">
+        <button class="btn" id="btnPoolRefresh" title="重新读取代理池状态">刷新</button>
+        <button class="btn primary" id="btnPoolImport">导入</button>
+        <button class="btn" id="btnPoolClose">关闭</button>
+      </div>
+    </div>
+    <div class="pool-bar">
+      <label class="lbl">轮换</label>
+      <select id="poolMode" class="mini-select" title="轮换方式">
+        <option value="rotate">每 N 次请求轮换</option>
+        <option value="fixed">不轮换</option>
+      </select>
+      <span class="pool-every-wrap" id="poolEveryWrap">
+        <span class="meta">每个代理发送</span>
+        <input id="poolEvery" type="number" min="1" max="9999" value="5" title="该代理发送多少次请求后轮换下一个">
+        <span class="meta">次后切换</span>
+      </span>
+      <span class="pool-spacer"></span>
+      <button class="btn xs" id="btnPoolVerify" title="逐个代理访问测试地址验证连通性，验证不通过的自动把开关调成关闭并标记失效">一键验证</button>
+      <button class="btn xs danger" id="btnPoolPrune" title="删除当前页签下验证失效的代理">删除失效</button>
+      <button class="btn xs" id="btnPoolBatchOn" title="对当前页签列表批量启用">批量启用</button>
+      <button class="btn xs" id="btnPoolBatchOff" title="对当前页签列表批量停用">批量停用</button>
+    </div>
+    <div class="sens-tabs" id="poolTabs"></div>
+    <div class="pool-status" id="poolStatusBar"></div>
+    <div class="pool-table-wrap">
+      <table class="pool-table">
+        <thead>
+          <tr><th class="pool-idx">#</th><th>代理地址</th><th class="pool-loc">归属地</th><th class="pool-delay">延时</th><th class="pool-state">状态</th><th class="pool-switch">开关</th><th class="pool-del"></th></tr>
+        </thead>
+        <tbody id="poolRows"></tbody>
+      </table>
+      <div class="pool-empty hidden" id="poolEmpty"></div>
+    </div>
+    <div class="pool-foot">
+      <span class="hint">连接或握手失败会自动切换下一个代理并重试当前请求；失败代理冷却 30 秒后再参与轮换。</span>
+      <span class="meta" id="poolFootMeta"></span>
+    </div>
+  </div>
+</div>
+
+<div class="modal hidden top" id="poolImportModal">
+  <div class="modal-box pool-import-box">
+    <div class="modal-head">
+      <span>导入代理池</span>
+      <div class="modal-tools">
+        <button class="btn" id="btnPoolImportCancel">取消</button>
+        <button class="btn primary" id="btnPoolImportRun">解析并添加</button>
+      </div>
+    </div>
+    <div class="pool-import-body">
+      <p class="hint">每行一个代理，自动识别地址、延时与归属地，例如：<br>
+        <code>544844900 198.51.100.10:1080 示例地区 示例运营商</code><br>
+        <code>socks5h://user:pass@203.0.113.20:213</code><br>
+        <code>http://192.0.2.10:8080</code> / <code>192.0.2.10:1080</code> / <code>user:pass@192.0.2.10:1080</code>
+      </p>
+      <div class="pool-import-opt">
+        <label class="lbl">无协议前缀按</label>
+        <select id="poolImportType" class="mini-select">
+          <option value="socks5">SOCKS5</option>
+          <option value="http">HTTP</option>
+          <option value="https">HTTPS</option>
+          <option value="socks4">SOCKS4</option>
+        </select>
+        <span class="meta">带 http:// / https:// / socks4:// / socks5:// / socks5h:// 前缀的行按前缀识别</span>
+      </div>
+      <textarea id="poolImportText" class="pool-import-text" spellcheck="false" placeholder="在此粘贴代理池内容，每行一个…"></textarea>
+      <p class="hint" id="poolImportMsg"></p>
+    </div>
   </div>
 </div>
 

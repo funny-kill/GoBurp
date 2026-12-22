@@ -72,6 +72,7 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o d
 - 粘一个 URL 到地址栏回车，自动生成请求模板
 - 改包后自动重算 `Content-Length`，不用手动数字节
 - 响应 6 种视图：**Pretty**（自动美化 JSON / XML）、**JSON**（可折叠树）、**Raw**（原始报文）、**Hex**（十六进制）、**Headers**（响应头表格）、**Render**（按 HTML 渲染）
+- 响应工具栏「敏感信息」：一键提取响应正文里的**手机号、用户名、身份证号、邮箱、银行卡号、IP 地址、URL 链接、密钥 / Token**（用户名支持 `username` / `user_name` / `account` / `nickname` / `login` / `real_name` 等字段、中文键名与 XML 标签；URL 支持 http / https / ftp；Token 支持 JWT、Bearer、常见 API Key 及 `password` / `token` / `secret` 字段），按类别分页签显示条数，表格列出 `#` 与具体内容，底部支持正则搜索；末尾「JSON」页签给出分组 JSON 列表（`{ total, groups: [{ type, label, count, values }] }`），也可一键复制 JSON
 - 右上角 `⧉` 一键复制当前视图内容
 - 自动处理 chunked 与 gzip / deflate
 
@@ -182,10 +183,28 @@ username=admin&password=§123456§
 - 下半区左右各占一半：「待处理请求」与「编辑并放行」中间的分割条默认在正中，可自由拖动（20%~82%），松开后比例记在浏览器里，下次打开还是这个宽度；双击分割条恢复正中，点中它也能用 `←` `→` 微调
 - 列表宽度只由分割条决定，跟数据包多少、URL 多长无关：超长 URL 单行省略，不会把列表撑出横向滚动条
 - 拦截关键字过滤：留空拦全部，填 `api.xxx.com,login` 只拦匹配的
-- 上游代理支持（如接 `127.0.0.1:7890`）
+- **上游代理 / 代理池**：支持 HTTP、HTTPS、SOCKS4、SOCKS5（含账号密码认证）四种上游协议；「上游」输入框可临时填单条（如 `socks5h://user:pass@192.0.2.10:1080`），留空则走代理池
 - 所有流量自动进 History
 
 [![Proxy 拦截：左边待处理请求，右边直接改包放行](docs/screenshots/proxy.png)](https://raw.githubusercontent.com/funny-kill/GoBurp/main/docs/screenshots/proxy.png)
+
+#### 上游代理池
+
+点 Proxy 面板上游行右侧的「代理池」打开管理弹窗，Repeater / Intruder / MCP 等所有出站请求也统一走它。
+
+- **协议**：`http`、`https`、`socks4`（`socks4a` 归为 socks4）、`socks5`（`socks5h` 归为 socks5）；HTTPS / SOCKS5 支持 `user:pass@` 认证
+- **单条开关 / 批量开关**：列表里每个代理独立开关；顶部「批量启用 / 批量停用」作用于当前页签（全部 / HTTP / HTTPS / SOCKS4 / SOCKS5）
+- **轮换策略**：
+  - `rotate` 轮换：用户填次数（默认 5），当前代理发满 N 次请求后自动换下一条启用中的代理，用完一轮从头再来
+  - `fixed` 不轮换：固定用当前这条
+- **失效自动切换**：代理连接 / 握手失败自动标记失败并切到下一条启用代理（同一代理 30 秒冷却，避免反复撞死代理）；全部停用或不可用时回落直连
+- **一键验证 / 删除失效**：点「一键验证」逐个经代理访问测试地址（`www.baidu.com:80` 的 `HEAD` 请求，单代理超时 5 秒、并发 16），验证通过的会清除失效标记，**验证不通过的自动把开关调成关闭**并在状态列标「失效」（鼠标悬停看失败原因）。「删除失效」一键删除当前页签下验证失效的代理（删除前按钮会带上数量，没有失效项时置灰）；验证范围与批量开关一致，跟随当前页签。失效标记持久化在 `upstream_pool.json`，重启后仍可删除
+- **导入自动解析**：点「导入」粘贴代理列表，每行一条，自动识别延时与归属地并去重。支持的格式：
+  - 纯 `IP:端口`（无前缀时按导入弹窗里选的默认类型，默认 socks5，可改 http / https / socks4）
+  - 带协议前缀与凭据：`socks5h://user:pass@192.0.2.10:1080`、`http://192.0.2.10:8080`
+  - 前面可带延时（纯整数按纳秒换算成毫秒，如 `544844900` → `545ms`；或直接写 `545ms`）和归属地文本（如 `示例地区 示例运营商`）；表头行与非代理行自动忽略
+- 配置持久化在数据目录 `upstream_pool.json`（名单、开关、模式、次数、当前代理），重启后仍在
+- 代理池有启用代理时，单条手动上游优先；清空手动上游立即回到代理池
 
 ### 断点 —— URL 命中自动替换请求 / 修改响应
 
@@ -234,7 +253,8 @@ GoBurp 自带一个 MCP（Model Context Protocol）服务，把发包、加解�
 | `goburp_history_get` | 取某条历史的完整请求与响应 |
 | `goburp_proxy_state` | 查代理状态、根证书路径 |
 | `goburp_proxy_start` / `goburp_proxy_stop` | 启停 MITM 代理 |
-| `goburp_proxy_config` | 开关拦截、设拦截关键字、设上游代理 |
+| `goburp_proxy_config` | 开关拦截、设拦截关键字、设单条上游代理 |
+| `goburp_proxy_pool` | 管理上游代理池：列出、导入解析、单条开关、批量开关、一键验证（不通过自动停用）、删除失效、轮换模式与次数、删除、清空 |
 | `goburp_intercept_list` | 列出被拦下等待处理的请求 |
 | `goburp_intercept_resolve` | 改包放行或丢弃 |
 | `goburp_files_list` | 列出已插入的文件与 `{{@file:id}}` 占位符 |
@@ -266,7 +286,7 @@ curl -s -X POST http://127.0.0.1:8899/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-[![MCP 页：接入地址、接入方式与 14 个工具](docs/screenshots/mcp.png)](https://raw.githubusercontent.com/funny-kill/GoBurp/main/docs/screenshots/mcp.png)
+[![MCP 页：接入地址、接入方式与 15 个工具](docs/screenshots/mcp.png)](https://raw.githubusercontent.com/funny-kill/GoBurp/main/docs/screenshots/mcp.png)
 
 ### 页签直达
 
@@ -328,6 +348,8 @@ curl -s -X POST http://127.0.0.1:8899/mcp \
 
 - 按来源（Proxy / Repeater）、URL、状态码过滤
 - 点任意一条即带着响应回填到 Repeater
+- 「导出项目」：把全部历史（元信息 + 请求 / 响应 / 响应正文原文，二进制不失真）导出为 `goburp-project-日期-时间.json`
+- 「导入项目」：选择项目文件导入，或直接把 `.json` 文件拖进 History 页（拖入时有高亮提示）；重复记录自动跳过，导入后可继续点开回填、重发、发送到断点
 
 [![History：来源、方法、URL、状态码、长度、耗时一览](docs/screenshots/history.png)](https://raw.githubusercontent.com/funny-kill/GoBurp/main/docs/screenshots/history.png)
 
@@ -387,7 +409,7 @@ dist/        构建产物（已 gitignore，不提交）
 
 - 仅 HTTP/1.1。TLS ALPN 强制协商 `http/1.1`，HTTP/2 站点会被降级（功能不受影响，但看不到 h2 帧）。
 - WebSocket 能拦截和转发握手，升级后的帧不解析。
-- 不支持 SOCKS5 上游代理，不支持自动重定向跟随。
+- 上游代理支持 HTTP / HTTPS / SOCKS4 / SOCKS5（含代理池轮换与失效切换），不支持自动重定向跟随。
 - MCP 接口无鉴权：只监听 127.0.0.1，本机进程都能调用，适合本机 Agent，不适合当作对外服务。
 
 ## 免责声明

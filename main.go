@@ -55,6 +55,8 @@ func main() {
 	}
 	appCA = ca
 	appStore = NewStore(800)
+	appPool = NewUpstreamPool()
+	appPool.Load(filepath.Join(dataDir, "upstream_pool.json"))
 	appProxy = NewProxy(ca, appStore)
 	appBreak.Load(filepath.Join(dataDir, "breakpoints.json"))
 

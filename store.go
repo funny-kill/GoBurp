@@ -50,6 +50,11 @@ func trunc(b []byte) []byte {
 func (s *Store) Add(e *HistEntry) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.addLocked(e)
+}
+
+// addLocked 与 Add 相同，但要求调用方已持有 s.mu 写锁
+func (s *Store) addLocked(e *HistEntry) int64 {
 	e.ReqRaw = trunc(e.ReqRaw)
 	e.RespRaw = trunc(e.RespRaw)
 	e.RespBody = trunc(e.RespBody)

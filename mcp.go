@@ -150,7 +150,7 @@ func mcpTools() []mcpTool {
 				"raw":          strProp("完整原始报文，例如 \"GET /path HTTP/1.1\\nHost: example.com\\n\\n\"。行尾 \\r\\n 或 \\n 都行"),
 				"scheme":       enumProp("报文里没有完整 URL 时使用的协议", []string{"https", "http"}),
 				"timeout":      intProp("超时秒数", 30),
-				"upstream":     strProp("上游代理，例如 127.0.0.1:7890；留空直连"),
+				"upstream":     strProp("临时指定单条上游代理（如 socks5h://user:pass@192.0.2.10:1080）；留空使用 Proxy 页配置的代理池 / 手动上游"),
 				"connectTo":    strProp("强制连接的 IP:端口（Host 头保持不变），DNS 不通时用"),
 				"maxBodyBytes": intProp("响应体最多返回多少字节，超出会截断", 65536),
 				"addToHistory": boolProp("是否记入 GoBurp 的 History 面板", true),
@@ -252,9 +252,29 @@ func mcpTools() []mcpTool {
 			Schema: objSchema(map[string]any{
 				"intercept": boolProp("是否拦截请求", false),
 				"keyword":   strProp("拦截关键字，逗号分隔；空字符串表示全部拦截"),
-				"upstream":  strProp("上游代理，例如 127.0.0.1:7890"),
+				"upstream":  strProp("临时指定单条上游代理（如 socks5h://user:pass@192.0.2.10:1080）；留空使用代理池"),
 			}),
 			Run: toolProxyConfig,
+		},
+		{
+			Name:  "goburp_proxy_pool",
+			Title: "管理上游代理池",
+			Desc: "管理上游代理池（HTTP / HTTPS / SOCKS4 / SOCKS5）。支持查看列表、批量导入代理文本（自动识别带延时/归属地的行、" +
+				"URL 形式与 host:port，无协议前缀按 defaultType 处理）、单个/批量开关、一键验证（经每个代理访问测试地址，验证不通过的自动把开关调成关闭并标记失效）、" +
+				"一键删除失效代理、删除单个、清空，以及轮换配置：" +
+				"rotate 表示每个代理发送每 N 个请求后自动轮换下一个（默认 5），fixed 表示不轮换、固定一个代理，代理失效（连接或握手失败）时都会自动切换下一个并重试当前请求。",
+			Schema: objSchema(map[string]any{
+				"action":      enumProp("操作：list 查看、import 导入、toggle 单个开关、batch 批量开关、verify 一键验证、prune 删除失效代理、config 轮换配置、delete 删除、clear 清空", []string{"list", "import", "toggle", "batch", "verify", "prune", "config", "delete", "clear"}),
+				"text":        strProp("import：代理池文本，每行一个；可含延时/归属地，例如「544844900 198.51.100.10:1080 示例地区 示例运营商」或「socks5h://user:pass@203.0.113.20:213」"),
+				"defaultType": enumProp("import：没有协议前缀的行按哪种类型导入，默认 socks5", []string{"socks5", "http", "https", "socks4"}),
+				"id":          strProp("toggle / delete：代理 id（list 返回）"),
+				"type":        enumProp("batch / verify / prune / clear：按类型过滤，all 表示全部", []string{"all", "http", "https", "socks4", "socks5"}),
+				"enabled":     boolProp("toggle / batch：启用（true）或停用（false）", true),
+				"mode":        enumProp("config：rotate 按次数轮换 / fixed 不轮换", []string{"rotate", "fixed"}),
+				"every":       intProp("config：rotate 模式下每个代理发送多少次请求后轮换，默认 5", 5),
+				"timeout":     intProp("verify：单个代理验证超时（秒），默认 5", 5),
+			}, "action"),
+			Run: toolProxyPool,
 		},
 		{
 			Name:   "goburp_intercept_list",
@@ -305,8 +325,12 @@ func toolSend(args map[string]any) (string, bool) {
 		timeout = 30
 	}
 	maxBody := mcpInt(args, "maxBodyBytes", 65536)
+	up := strings.TrimSpace(mcpStr(args, "upstream"))
+	if up == "" {
+		up = appProxy.EffectiveUpstream()
+	}
 	res := DoRequest([]byte(raw), mcpStrDefault(args, "scheme", "https"),
-		time.Duration(timeout)*time.Second, mcpStr(args, "upstream"), mcpStr(args, "connectTo"))
+		time.Duration(timeout)*time.Second, up, mcpStr(args, "connectTo"))
 
 	if res.OK && mcpBool(args, "addToHistory", true) {
 		appStore.Add(&HistEntry{
@@ -539,6 +563,118 @@ func toolProxyConfig(args map[string]any) (string, bool) {
 	return mcpJSONText(st), false
 }
 
+func toolProxyPool(args map[string]any) (string, bool) {
+	action := strings.ToLower(strings.TrimSpace(mcpStrDefault(args, "action", "list")))
+	switch action {
+	case "list":
+		return mcpJSONText(map[string]any{
+			"ok":                true,
+			"state":             appPool.State(),
+			"effectiveUpstream": appProxy.EffectiveUpstream(),
+			"manualUpstream":    appProxy.State()["upstream"],
+		}), false
+	case "import":
+		text := mcpStr(args, "text")
+		if strings.TrimSpace(text) == "" {
+			return "参数 text 不能为空", true
+		}
+		res := appPool.ImportText(text, mcpStrDefault(args, "defaultType", "socks5"))
+		return mcpJSONText(map[string]any{"ok": true, "result": res, "state": appPool.State()}), false
+	case "toggle":
+		id := strings.TrimSpace(mcpStr(args, "id"))
+		if id == "" {
+			return "参数 id 不能为空（先用 action=list 查看代理 id）", true
+		}
+		enabled := mcpBool(args, "enabled", true)
+		if err := appPool.SetEnabled(id, enabled); err != nil {
+			return err.Error(), true
+		}
+		return mcpJSONText(map[string]any{"ok": true, "id": id, "enabled": enabled, "state": appPool.State()}), false
+	case "batch":
+		typ := strings.ToLower(strings.TrimSpace(mcpStrDefault(args, "type", "all")))
+		if typ == "" {
+			typ = "all"
+		}
+		if typ != "all" {
+			nt, err := normUpstreamType(typ)
+			if err != nil {
+				return err.Error(), true
+			}
+			typ = nt
+		}
+		enabled := mcpBool(args, "enabled", true)
+		matched := appPool.BatchEnable(typ, enabled)
+		return mcpJSONText(map[string]any{"ok": true, "type": typ, "enabled": enabled, "matched": matched, "state": appPool.State()}), false
+	case "verify":
+		typ := strings.ToLower(strings.TrimSpace(mcpStrDefault(args, "type", "all")))
+		if typ == "" {
+			typ = "all"
+		}
+		if typ != "all" {
+			nt, err := normUpstreamType(typ)
+			if err != nil {
+				return err.Error(), true
+			}
+			typ = nt
+		}
+		timeout := time.Duration(mcpInt(args, "timeout", 5)) * time.Second
+		if timeout <= 0 {
+			timeout = poolVerifyTimeout
+		}
+		if timeout > 60*time.Second {
+			timeout = 60 * time.Second
+		}
+		res := appPool.VerifyAll(typ, timeout)
+		return mcpJSONText(map[string]any{"ok": true, "type": typ, "result": res, "state": appPool.State()}), false
+	case "prune":
+		typ := strings.ToLower(strings.TrimSpace(mcpStrDefault(args, "type", "all")))
+		if typ == "" {
+			typ = "all"
+		}
+		if typ != "all" {
+			nt, err := normUpstreamType(typ)
+			if err != nil {
+				return err.Error(), true
+			}
+			typ = nt
+		}
+		removed := appPool.PruneInvalid(typ)
+		return mcpJSONText(map[string]any{"ok": true, "type": typ, "removed": removed, "state": appPool.State()}), false
+	case "config":
+		mode := strings.ToLower(strings.TrimSpace(mcpStr(args, "mode")))
+		every := mcpInt(args, "every", 0)
+		if err := appPool.Configure(mode, every); err != nil {
+			return err.Error(), true
+		}
+		return mcpJSONText(map[string]any{"ok": true, "state": appPool.State()}), false
+	case "delete":
+		id := strings.TrimSpace(mcpStr(args, "id"))
+		if id == "" {
+			return "参数 id 不能为空", true
+		}
+		if !appPool.Delete(id) {
+			return "代理不存在: " + id, true
+		}
+		return mcpJSONText(map[string]any{"ok": true, "state": appPool.State()}), false
+	case "clear":
+		typ := strings.ToLower(strings.TrimSpace(mcpStrDefault(args, "type", "all")))
+		if typ == "" {
+			typ = "all"
+		}
+		if typ != "all" {
+			nt, err := normUpstreamType(typ)
+			if err != nil {
+				return err.Error(), true
+			}
+			typ = nt
+		}
+		removed := appPool.Clear(typ)
+		return mcpJSONText(map[string]any{"ok": true, "removed": removed, "state": appPool.State()}), false
+	default:
+		return "未知 action: " + action + "（可选 list / import / toggle / batch / verify / prune / config / delete / clear）", true
+	}
+}
+
 func toolInterceptList(args map[string]any) (string, bool) {
 	items := []map[string]any{}
 	for _, pr := range appProxy.PendingList() {
@@ -649,8 +785,8 @@ func handleMCP(w http.ResponseWriter, r *http.Request) {
 			},
 			"serverInfo": map[string]any{"name": "goburp", "version": appVersion},
 			"instructions": "GoBurp 是本地 HTTP 发包 / 抓包工具。用 goburp_send 直接发原始报文（改动后会自动重算 " +
-				"Content-Length，可以打 HTTPS）；goburp_crypto 做编解码与加解密；goburp_proxy_* 与 " +
-				"goburp_intercept_* 用来抓包、改包、放行。所有请求都会记进 History。仅供授权范围内的安全测试使用。",
+				"Content-Length，可以打 HTTPS）；goburp_crypto 做编解码与加解密；goburp_proxy_*、goburp_proxy_pool 与 " +
+				"goburp_intercept_* 用来配置上游代理池、抓包、改包、放行。所有请求都会记进 History。仅供授权范围内的安全测试使用。",
 		})
 	case "ping":
 		mcpResult(w, req.ID, map[string]any{})

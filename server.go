@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -83,9 +85,7 @@ func registerAPI(mux *http.ServeMux) {
 		}
 		up := in.Upstream
 		if up == "" {
-			if v, ok := appProxy.upstream.Load().(string); ok {
-				up = v
-			}
+			up = appProxy.EffectiveUpstream()
 		}
 		res := DoRequest([]byte(in.Raw), in.Scheme, timeout, up, in.ConnectTo)
 		if res.OK {
@@ -264,7 +264,7 @@ func registerAPI(mux *http.ServeMux) {
 			fail(w, 400, "这条记录没有保存请求报文，无法重发")
 			return
 		}
-		up, _ := appProxy.upstream.Load().(string)
+		up := appProxy.EffectiveUpstream()
 		res := DoRequest(e.ReqRaw, e.Scheme, 30*time.Second, up, "")
 		if res.OK {
 			appStore.Add(&HistEntry{
@@ -289,6 +289,62 @@ func registerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/history/clear", func(w http.ResponseWriter, r *http.Request) {
 		appStore.Clear()
 		writeJSON(w, map[string]any{"ok": true})
+	})
+
+	// 导出项目：全部历史 + 请求/响应原文，下载为 JSON 文件
+	mux.HandleFunc("GET /api/history/export", func(w http.ResponseWriter, r *http.Request) {
+		pf := appStore.ExportProject()
+		name := "goburp-project-" + time.Now().Format("20060102-150405") + ".json"
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-History-Count", strconv.Itoa(pf.Count))
+		_ = json.NewEncoder(w).Encode(pf)
+	})
+
+	// 导入项目：接受导出的项目文件（也兼容直接是历史数组的 JSON），重复条目自动跳过
+	mux.HandleFunc("POST /api/history/import", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 512<<20)
+		defer r.Body.Close()
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			fail(w, 400, "读取导入文件失败: "+err.Error())
+			return
+		}
+		raw = bytes.TrimSpace(raw)
+		if len(raw) == 0 {
+			fail(w, 400, "导入内容为空")
+			return
+		}
+		var entries []ProjectEntry
+		if raw[0] == '[' {
+			if err := json.Unmarshal(raw, &entries); err != nil {
+				fail(w, 400, "项目文件格式错误: "+err.Error())
+				return
+			}
+		} else {
+			var pf ProjectFile
+			if err := json.Unmarshal(raw, &pf); err != nil {
+				fail(w, 400, "项目文件格式错误: "+err.Error())
+				return
+			}
+			if pf.Format != "" && pf.Format != projectFormat {
+				fail(w, 400, "不是 GoBurp 项目文件（format="+pf.Format+"）")
+				return
+			}
+			if pf.Format == "" && pf.History == nil {
+				fail(w, 400, "不是 GoBurp 项目文件：缺少 history 字段")
+				return
+			}
+			entries = pf.History
+		}
+		added, skipped := appStore.ImportProject(entries)
+		writeJSON(w, map[string]any{
+			"ok":       true,
+			"imported": added,
+			"skipped":  skipped,
+			"total":    appStore.Count(),
+		})
 	})
 
 	// ---------- 代理控制 ----------
@@ -333,6 +389,201 @@ func registerAPI(mux *http.ServeMux) {
 			appProxy.SetUpstream(strings.TrimSpace(*in.Upstream))
 		}
 		writeJSON(w, map[string]any{"ok": true, "proxy": appProxy.State()})
+	})
+
+	// ---------- 上游代理池 ----------
+	poolPayload := func(extra map[string]any) map[string]any {
+		out := map[string]any{
+			"ok":                true,
+			"state":             appPool.State(),
+			"effectiveUpstream": appProxy.EffectiveUpstream(),
+		}
+		if v, ok := appProxy.upstream.Load().(string); ok {
+			out["manualUpstream"] = v
+		}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
+	}
+
+	mux.HandleFunc("GET /api/upstream/pool", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, poolPayload(nil))
+	})
+
+	mux.HandleFunc("POST /api/upstream/pool/import", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Text        string `json:"text"`
+			DefaultType string `json:"defaultType"`
+		}
+		if err := readJSON(r, &in); err != nil {
+			fail(w, 400, "参数错误: "+err.Error())
+			return
+		}
+		if strings.TrimSpace(in.Text) == "" {
+			fail(w, 400, "请粘贴要导入的代理池内容")
+			return
+		}
+		res := appPool.ImportText(in.Text, in.DefaultType)
+		writeJSON(w, poolPayload(map[string]any{"result": res}))
+	})
+
+	mux.HandleFunc("POST /api/upstream/pool/toggle", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ID      string `json:"id"`
+			Enabled *bool  `json:"enabled"`
+		}
+		if err := readJSON(r, &in); err != nil {
+			fail(w, 400, "参数错误: "+err.Error())
+			return
+		}
+		if strings.TrimSpace(in.ID) == "" {
+			fail(w, 400, "缺少代理 id")
+			return
+		}
+		if in.Enabled == nil {
+			fail(w, 400, "缺少 enabled 参数")
+			return
+		}
+		if err := appPool.SetEnabled(in.ID, *in.Enabled); err != nil {
+			fail(w, 404, err.Error())
+			return
+		}
+		writeJSON(w, poolPayload(nil))
+	})
+
+	mux.HandleFunc("POST /api/upstream/pool/batch", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Type    string `json:"type"`
+			Enabled *bool  `json:"enabled"`
+		}
+		if err := readJSON(r, &in); err != nil {
+			fail(w, 400, "参数错误: "+err.Error())
+			return
+		}
+		if in.Enabled == nil {
+			fail(w, 400, "缺少 enabled 参数")
+			return
+		}
+		typ := strings.ToLower(strings.TrimSpace(in.Type))
+		if typ != "" && typ != "all" {
+			nt, err := normUpstreamType(typ)
+			if err != nil {
+				fail(w, 400, err.Error())
+				return
+			}
+			typ = nt
+		}
+		matched := appPool.BatchEnable(typ, *in.Enabled)
+		writeJSON(w, poolPayload(map[string]any{"matched": matched}))
+	})
+
+	mux.HandleFunc("POST /api/upstream/pool/config", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Mode  *string `json:"mode"`
+			Every *int    `json:"every"`
+		}
+		if err := readJSON(r, &in); err != nil {
+			fail(w, 400, "参数错误: "+err.Error())
+			return
+		}
+		mode := ""
+		if in.Mode != nil {
+			mode = strings.TrimSpace(*in.Mode)
+		}
+		every := 0
+		if in.Every != nil {
+			every = *in.Every
+			if every < 1 || every > 9999 {
+				fail(w, 400, "轮换次数应在 1–9999 之间")
+				return
+			}
+		}
+		if err := appPool.Configure(mode, every); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, poolPayload(nil))
+	})
+
+	mux.HandleFunc("POST /api/upstream/pool/delete", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := readJSON(r, &in); err != nil {
+			fail(w, 400, "参数错误: "+err.Error())
+			return
+		}
+		if !appPool.Delete(strings.TrimSpace(in.ID)) {
+			fail(w, 404, "代理不存在")
+			return
+		}
+		writeJSON(w, poolPayload(nil))
+	})
+
+	mux.HandleFunc("POST /api/upstream/pool/clear", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Type string `json:"type"`
+		}
+		_ = readJSON(r, &in)
+		typ := strings.ToLower(strings.TrimSpace(in.Type))
+		if typ != "" && typ != "all" {
+			if nt, err := normUpstreamType(typ); err == nil {
+				typ = nt
+			}
+		}
+		removed := appPool.Clear(typ)
+		writeJSON(w, poolPayload(map[string]any{"removed": removed}))
+	})
+
+	mux.HandleFunc("POST /api/upstream/pool/verify", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Type    string `json:"type"`
+			Timeout int    `json:"timeout"`
+		}
+		if err := readJSON(r, &in); err != nil && err.Error() != "EOF" {
+			fail(w, 400, "参数错误: "+err.Error())
+			return
+		}
+		typ := strings.ToLower(strings.TrimSpace(in.Type))
+		if typ != "" && typ != "all" {
+			nt, err := normUpstreamType(typ)
+			if err != nil {
+				fail(w, 400, err.Error())
+				return
+			}
+			typ = nt
+		}
+		timeout := time.Duration(in.Timeout) * time.Second
+		if timeout <= 0 {
+			timeout = poolVerifyTimeout
+		}
+		if timeout > 60*time.Second {
+			timeout = 60 * time.Second
+		}
+		res := appPool.VerifyAll(typ, timeout)
+		writeJSON(w, poolPayload(map[string]any{"result": res}))
+	})
+
+	mux.HandleFunc("POST /api/upstream/pool/prune", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Type string `json:"type"`
+		}
+		if err := readJSON(r, &in); err != nil && err.Error() != "EOF" {
+			fail(w, 400, "参数错误: "+err.Error())
+			return
+		}
+		typ := strings.ToLower(strings.TrimSpace(in.Type))
+		if typ != "" && typ != "all" {
+			nt, err := normUpstreamType(typ)
+			if err != nil {
+				fail(w, 400, err.Error())
+				return
+			}
+			typ = nt
+		}
+		removed := appPool.PruneInvalid(typ)
+		writeJSON(w, poolPayload(map[string]any{"removed": removed}))
 	})
 
 	// ---------- 拦截 ----------
@@ -535,10 +786,7 @@ func registerAPI(mux *http.ServeMux) {
 		if timeout <= 0 {
 			timeout = 15 * time.Second
 		}
-		up := ""
-		if v, ok := appProxy.upstream.Load().(string); ok {
-			up = v
-		}
+		up := appProxy.EffectiveUpstream()
 		threads := in.Threads
 		if threads <= 0 {
 			threads = 8

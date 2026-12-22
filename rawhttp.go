@@ -5,10 +5,8 @@ import (
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
-	"crypto/tls"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -451,57 +449,6 @@ func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
 
 // ======================= 连接与发送 =======================
 
-func dialTarget(scheme, addr, sni string, timeout time.Duration, upstream string) (net.Conn, error) {
-	d := &net.Dialer{Timeout: timeout}
-	var conn net.Conn
-	var err error
-	if upstream != "" {
-		conn, err = d.Dial("tcp", upstream)
-		if err != nil {
-			return nil, fmt.Errorf("连接上游代理失败: %w", err)
-		}
-		if scheme == "https" {
-			fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", addr, addr)
-			br := bufio.NewReader(conn)
-			line, e := br.ReadString('\n')
-			if e != nil {
-				conn.Close()
-				return nil, fmt.Errorf("上游代理 CONNECT 失败: %w", e)
-			}
-			if !strings.Contains(line, " 200") {
-				conn.Close()
-				return nil, fmt.Errorf("上游代理拒绝连接: %s", strings.TrimSpace(line))
-			}
-			for {
-				l, e := br.ReadString('\n')
-				if e != nil || strings.TrimSpace(l) == "" {
-					break
-				}
-			}
-		}
-	} else {
-		conn, err = d.Dial("tcp", addr)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if scheme == "https" {
-		tc := tls.Client(conn, &tls.Config{
-			ServerName:         sni,
-			InsecureSkipVerify: true,
-			NextProtos:         []string{"http/1.1"},
-		})
-		tc.SetDeadline(time.Now().Add(timeout))
-		if err := tc.Handshake(); err != nil {
-			conn.Close()
-			return nil, fmt.Errorf("TLS 握手失败: %w", err)
-		}
-		tc.SetDeadline(time.Time{})
-		return tc, nil
-	}
-	return conn, nil
-}
-
 // rewriteTarget 替换请求行中的目标（用于绝对 URI -> origin-form）
 func rewriteTarget(raw []byte, newTarget string) []byte {
 	head, body := splitHead(raw)
@@ -569,7 +516,7 @@ func DoRequest(raw []byte, defaultScheme string, timeout time.Duration, upstream
 	}
 
 	start := time.Now()
-	conn, err := dialTarget(scheme, addr, sni, timeout, upstream)
+	conn, upProxy, err := dialTarget(scheme, addr, sni, timeout, upstream)
 	if err != nil {
 		res.Error = err.Error()
 		res.DurationMs = float64(time.Since(start).Microseconds()) / 1000
@@ -577,7 +524,7 @@ func DoRequest(raw []byte, defaultScheme string, timeout time.Duration, upstream
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(timeout))
-	if _, err := conn.Write(sendRaw); err != nil {
+	if _, err := conn.Write(adaptRequestForUpstream(sendRaw, scheme, hostport, upProxy)); err != nil {
 		res.Error = "写入失败: " + err.Error()
 		return res
 	}

@@ -454,6 +454,221 @@ function currentRespText() {
   }
 }
 
+/* ---------------- 敏感信息提取 ---------------- */
+
+function sensMatches(text, re, onMatch) {
+  re.lastIndex = 0;
+  const out = [];
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (!m[0]) { re.lastIndex++; continue; }
+    const v = onMatch(m, m.index);
+    if (v != null) out.push(v);
+  }
+  return out;
+}
+
+// 从任意文本中提取手机号 / 用户名 / 身份证号 / 邮箱 / 银行卡号 / IP / URL 链接 / 密钥 Token，按类别分组去重
+function extractSensitiveInfo(text) {
+  // 仅用于身份证号与银行卡号互斥（都可能是 18 位数字），其余类别允许在互相包含的场景（如 URL 里的邮箱）各自提取
+  const claims = [];
+  const overlaps = (s, e) => claims.some(([a, b]) => s < b && e > a);
+  const claim = (s, e) => claims.push([s, e]);
+  const found = { phone: [], username: [], idcard: [], email: [], bankcard: [], ip: [], url: [], token: [] };
+
+  // 身份证号优先占位，避免 62 开头的号码被当成银行卡号
+  sensMatches(text, /(?<![0-9A-Za-z])[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[0-9Xx](?![0-9A-Za-z])/g, (m, i) => {
+    const e = i + m[0].length;
+    if (overlaps(i, e)) return null;
+    claim(i, e);
+    return m[0].toUpperCase();
+  }).forEach(v => found.idcard.push(v));
+
+  sensMatches(text, /(?<![0-9A-Za-z])(?:62\d{14,17}|4\d{15}|5[1-5]\d{14}|3[47]\d{13})(?![0-9A-Za-z])/g, (m, i) => {
+    const e = i + m[0].length;
+    if (overlaps(i, e)) return null;
+    claim(i, e);
+    return m[0];
+  }).forEach(v => found.bankcard.push(v));
+
+  sensMatches(text, /(?<![0-9A-Za-z])(?:\+?86[-\s]?)?1[3-9]\d(?:[-\s]?\d{4}){2}(?![0-9A-Za-z])/g, (m) => {
+    const d = m[0].replace(/\D/g, '');
+    const n = d.length === 13 && d.startsWith('86') ? d.slice(2) : d;
+    return n.length === 11 ? n : null;
+  }).forEach(v => found.phone.push(v));
+
+  // 用户名字段："username": "alice" / user_name=alice / 用户名: 张三
+  const skipSensVal = (v) => /^[\*xX•·-]+$/.test(v) || /^(?:null|true|false|undefined|none)$/i.test(v);
+  sensMatches(text, /(["']?)([A-Za-z_][A-Za-z0-9_-]*)\1(\s*[:=]\s*)["']?([^"'&\s,;{}\[\]]{1,})/g, (m) => {
+    const norm = m[2].toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!/^(?:username|user|uname|nickname|nick|account|accountname|login|loginname|displayname|membername|realname)$/.test(norm)) return null;
+    const val = m[4].trim();
+    return val && !skipSensVal(val) ? val : null;
+  }).forEach(v => found.username.push(v));
+  sensMatches(text, /(["']?)(用户名称|用户账号|用户帐号|用户名|账号|帐号|登录名|昵称|姓名)\1(\s*[:=]\s*)["']?([^"'&\s,;{}\[\]]{1,})/g, (m) => {
+    const val = m[4].trim();
+    return val && !skipSensVal(val) ? val : null;
+  }).forEach(v => found.username.push(v));
+  // XML 标签形态：<username>alice</username>
+  sensMatches(text, /<(?:user_?name|user|uname|nick_?name|account|login_?name)\b[^>]*>([^<]{1,200})<\/[a-z0-9_-]+>/gi, (m) => {
+    const val = m[1].trim();
+    return val && !skipSensVal(val) ? val : null;
+  }).forEach(v => found.username.push(v));
+
+  sensMatches(text, /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])/g, (m) => m[0])
+    .forEach(v => found.email.push(v));
+
+  sensMatches(text, /(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)(?![\d.])/g, (m) => m[0])
+    .forEach(v => found.ip.push(v));
+
+  // URL 链接：http(s) / ftp，只收 ASCII 合法 URL 字符，去掉句末标点，要求带主机名
+  sensMatches(text, /(?:https?|ftp):\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&()*+,;=%]+/gi, (m) => {
+    let u = m[0].replace(/[.,;:!?]+$/, '');
+    while (u.endsWith(')')) {
+      const opens = (u.match(/\(/g) || []).length;
+      const closes = (u.match(/\)/g) || []).length;
+      if (closes <= opens) break;
+      u = u.slice(0, -1);
+    }
+    return /^[a-z][a-z0-9+.-]*:\/\/[^/?#\s]+/i.test(u) ? u : null;
+  }).forEach(v => found.url.push(v));
+
+  // JWT
+  sensMatches(text, /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]*/g, (m) => m[0])
+    .forEach(v => found.token.push(v));
+
+  // 常见厂商前缀密钥
+  sensMatches(text, /\b(?:(?:sk|pk)_(?:live|test)_[A-Za-z0-9]{10,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, (m) => m[0])
+    .forEach(v => found.token.push(v));
+
+  // Bearer / Basic 认证凭据
+  sensMatches(text, /\b(?:Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{8,})/gi, (m) => m[1])
+    .forEach(v => found.token.push(v));
+
+  // key=value / "key": "value" 形态的敏感字段
+  sensMatches(text, /(["']?)([A-Za-z_][A-Za-z0-9_-]*)\1(\s*[:=]\s*)["']?([^"'&\s,;{}\[\]]{4,})/g, (m) => {
+    const key = m[2];
+    const norm = key.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!/(?:password|passwd|pwd|secret|token|apikey|authorization|credential|privatekey|accesskey|sessionid)$/.test(norm)) return null;
+    const val = m[4];
+    if (skipSensVal(val)) return null;
+    return `${key}=${val}`;
+  }).forEach(v => found.token.push(v));
+
+  const cats = [
+    ['phone', '手机号'],
+    ['username', '用户名'],
+    ['idcard', '身份证号'],
+    ['email', '邮箱'],
+    ['bankcard', '银行卡号'],
+    ['ip', 'IP 地址'],
+    ['url', 'URL 链接'],
+    ['token', '密钥/Token'],
+  ];
+  const groups = [];
+  let total = 0;
+  for (const [type, label] of cats) {
+    const values = Array.from(new Set(found[type]));
+    if (!values.length) continue;
+    groups.push({ type, label, count: values.length, values });
+    total += values.length;
+  }
+  return { total, groups };
+}
+
+const SENS_ROW_LIMIT = 2000;
+let sensState = { data: { total: 0, groups: [] }, tab: '', q: '' };
+
+function sensRenderTabs() {
+  const { data, tab } = sensState;
+  const tabs = data.groups.map((g) => ({
+    key: g.type,
+    html: `${escapeHtml(g.label)} <span class="cnt">(${g.count})</span>`,
+  }));
+  tabs.push({ key: 'json', html: 'JSON' });
+  $('#sensTabs').innerHTML = tabs
+    .map((t) => `<button type="button" class="sens-tab${t.key === tab ? ' active' : ''}" data-tab="${escapeHtml(t.key)}">${t.html}</button>`)
+    .join('');
+}
+
+function sensRenderRows() {
+  const isJson = sensState.tab === 'json';
+  $('#sensTableWrap').classList.toggle('hidden', isJson);
+  $('#sensJson').classList.toggle('hidden', !isJson);
+  $('#sensSearchBar').classList.toggle('hidden', isJson);
+  if (isJson) return;
+
+  const g = sensState.data.groups.find((x) => x.type === sensState.tab);
+  const tb = $('#sensRows'), empty = $('#sensEmpty');
+  const input = $('#sensSearch'), info = $('#sensSearchInfo');
+  input.classList.remove('err');
+  info.classList.remove('err');
+  info.textContent = '';
+  if (!g) {
+    tb.innerHTML = '';
+    empty.textContent = '没有可显示的敏感信息';
+    empty.classList.remove('hidden');
+    return;
+  }
+
+  let re = null;
+  let invalid = false;
+  const q = sensState.q.trim();
+  if (q) {
+    try { re = new RegExp(q, 'i'); }
+    catch { invalid = true; }
+  }
+  let list = re ? g.values.filter((v) => re.test(v)) : g.values;
+  if (invalid) {
+    input.classList.add('err');
+    info.classList.add('err');
+    info.textContent = '正则表达式无效';
+  } else if (q) {
+    info.textContent = `匹配 ${list.length} 条`;
+  }
+
+  const shown = list.slice(0, SENS_ROW_LIMIT);
+  tb.innerHTML = shown
+    .map((v, i) => `<tr><td class="sens-idx">${i + 1}</td><td class="sens-val">${escapeHtml(v)}</td></tr>`)
+    .join('');
+  empty.classList.toggle('hidden', list.length > 0);
+  if (!list.length) empty.textContent = '没有匹配搜索条件的内容';
+  if (list.length > SENS_ROW_LIMIT) {
+    info.textContent = (info.textContent ? info.textContent + '，' : '') + `仅显示前 ${SENS_ROW_LIMIT} 条`;
+  }
+}
+
+function openSensitive() {
+  const r = state.resp;
+  if (!r) { toast('请先发送请求，再提取响应中的敏感信息', true); return; }
+  if (r.isText === false) { toast('响应不是文本内容（二进制），已跳过提取', true); return; }
+  let text = bytesToText(b64ToBytes(r.bodyB64));
+  // JSON 里可能有 \uXXXX 转义，补充解码后的键名与字符串值一起扫描
+  const obj = tryJSON(text);
+  if (obj !== undefined) {
+    const leaves = [];
+    (function walk(v, d) {
+      if (d > 12 || v == null) return;
+      if (typeof v === 'string') leaves.push(v);
+      else if (Array.isArray(v)) v.forEach((x) => walk(x, d + 1));
+      else if (typeof v === 'object') Object.entries(v).forEach(([k, x]) => { leaves.push(k); walk(x, d + 1); });
+    })(obj, 0);
+    if (leaves.length) text += '\n' + leaves.join('\n');
+  }
+  const data = extractSensitiveInfo(text);
+  sensState = { data, tab: data.groups.length ? data.groups[0].type : 'json', q: '' };
+  $('#sensTotal').textContent = data.total + ' 条';
+  $('#sensSearch').value = '';
+  const json = JSON.stringify(data, null, 2);
+  $('#sensJson').innerHTML = highlightJSON(json);
+  $('#sensModal')._json = json;
+  sensRenderTabs();
+  sensRenderRows();
+  $('#sensModal').classList.remove('hidden');
+}
+
+function closeSensitive() { $('#sensModal').classList.add('hidden'); }
+
 /* ---------------- 加解密 / 编解码 ---------------- */
 
 const CRYPTO_OPS = [
@@ -602,6 +817,266 @@ function cryptoSetInput(text, label) {
 
 /* ---------------- 代理 ---------------- */
 
+const POOL_TYPE_LABEL = { http: 'HTTP 代理', https: 'HTTPS 代理', socks4: 'SOCKS4', socks5: 'SOCKS5' };
+const POOL_TYPE_ORDER = ['http', 'https', 'socks4', 'socks5'];
+let poolState = null;
+let poolTab = 'all';
+
+function updatePoolSummary(p) {
+  if (!p) return;
+  const pool = p.pool || { total: 0, enabled: 0, mode: 'rotate', every: 5 };
+  const badge = $('#poolBadge');
+  if (badge) badge.textContent = String(pool.enabled || 0);
+  const el = $('#poolStatus');
+  if (!el) return;
+  const manual = (p.upstream || '').trim();
+  const bits = [];
+  if (manual) bits.push(`手动上游：${manual}（优先于代理池）`);
+  if ((pool.enabled || 0) > 0) {
+    const modeTxt = pool.mode === 'fixed' ? '不轮换' : `每 ${pool.every || 5} 次轮换`;
+    let curTxt = '';
+    if (pool.active) {
+      curTxt = ` · 当前 ${pool.active.spec}`;
+      if (pool.mode === 'rotate') curTxt += `（${Math.min(pool.used || 0, pool.every || 5)}/${pool.every || 5}）`;
+    }
+    bits.push(`代理池启用 ${pool.enabled}/${pool.total || 0}（${modeTxt}${curTxt}）`);
+  } else if (!manual) {
+    bits.push((pool.total || 0) > 0 ? `代理池 ${pool.total} 个代理均未启用（直连）` : '未配置上游代理池');
+  }
+  el.textContent = bits.join(' ｜ ');
+}
+
+function poolSyncModeUI() {
+  const fixed = $('#poolMode').value === 'fixed';
+  const wrap = $('#poolEveryWrap');
+  if (wrap) wrap.classList.toggle('off', fixed);
+  const every = $('#poolEvery');
+  if (every) every.disabled = fixed;
+}
+
+function updatePoolSummaryFromState(extra) {
+  const summary = poolState ? {
+    total: poolState.total || 0,
+    enabled: poolState.enabled || 0,
+    mode: poolState.mode || 'rotate',
+    every: poolState.every || 5,
+    used: poolState.used || 0,
+    active: poolState.active || null,
+  } : null;
+  if (!summary) return;
+  state.proxy.pool = summary;
+  if (extra) {
+    if ('effectiveUpstream' in extra) state.proxy.effectiveUpstream = extra.effectiveUpstream;
+    if ('manualUpstream' in extra) state.proxy.upstream = extra.manualUpstream;
+  }
+  updatePoolSummary(state.proxy);
+}
+
+function poolApply(d) {
+  if (!d || !d.state) return;
+  poolState = d.state;
+  updatePoolSummaryFromState(d);
+  $('#poolMode').value = poolState.mode || 'rotate';
+  $('#poolEvery').value = poolState.every || 5;
+  poolSyncModeUI();
+  if (!poolTab) poolTab = 'all';
+  renderPoolModal();
+}
+
+function renderPoolModal() {
+  if (!poolState) return;
+  const st = poolState;
+  const byType = st.byType || {};
+  const tabs = [{ key: 'all', label: '全部', total: st.total || 0, enabled: st.enabled || 0 }];
+  for (const t of POOL_TYPE_ORDER) {
+    const c = byType[t] || { total: 0, enabled: 0 };
+    tabs.push({ key: t, label: POOL_TYPE_LABEL[t], total: c.total || 0, enabled: c.enabled || 0 });
+  }
+  if (!tabs.some((t) => t.key === poolTab)) poolTab = 'all';
+  $('#poolTabs').innerHTML = tabs.map((t) =>
+    `<button type="button" class="sens-tab${t.key === poolTab ? ' active' : ''}" data-ptab="${t.key}" title="已启用 / 总数">${escapeHtml(t.label)} <span class="cnt">(${t.enabled}/${t.total})</span></button>`
+  ).join('');
+  $('#poolTotal').textContent = `${st.enabled || 0}/${st.total || 0} 启用`;
+
+  // 状态条
+  const modeTxt = st.mode === 'fixed'
+    ? '不轮换：固定使用当前代理，失效时自动切换下一个'
+    : `每 ${st.every || 5} 次请求轮换下一个`;
+  let curTxt = '';
+  if ((st.enabled || 0) === 0) {
+    curTxt = st.total > 0 ? '未启用任何代理，当前直连' : '代理池为空';
+  } else if (st.active) {
+    const a = st.active;
+    const usedTxt = st.mode === 'fixed' ? '' : ` <span class="meta">已用 ${Math.min(st.used || 0, st.every || 5)}/${st.every || 5}</span>`;
+    curTxt = `当前：<span class="pool-cur">${escapeHtml(a.spec || (a.type + '://' + a.hostPort))}</span>${a.label ? ' <span class="meta">· ' + escapeHtml(a.label) + '</span>' : ''}${usedTxt}`;
+  } else {
+    curTxt = `已启用 ${st.enabled} 个，下次请求自动选择`;
+  }
+  const manual = (state.proxy && state.proxy.upstream || '').trim();
+  const manualTxt = manual
+    ? `<span class="pool-warn">手动上游已填写：${escapeHtml(manual)}（优先于代理池，可在 Proxy 页清空）</span>`
+    : '';
+  const invalidTxt = (st.invalid || 0) > 0
+    ? `<span class="pool-warn">验证失效 ${st.invalid} 个（已自动停用，可点「删除失效」清理）</span>`
+    : '';
+  $('#poolStatusBar').innerHTML = `<span>${escapeHtml(modeTxt)}</span><span>${curTxt}</span>${invalidTxt}${manualTxt}`;
+
+  // 列表
+  const list = (st.proxies || []).filter((p) => poolTab === 'all' || p.type === poolTab);
+  const invalidInTab = list.filter((p) => p.invalid).length;
+  const pruneBtn = $('#btnPoolPrune');
+  if (pruneBtn) {
+    pruneBtn.disabled = invalidInTab === 0;
+    pruneBtn.textContent = invalidInTab > 0 ? `删除失效 (${invalidInTab})` : '删除失效';
+    pruneBtn.title = invalidInTab > 0
+      ? `删除当前页签下 ${invalidInTab} 个验证失效的代理`
+      : '当前页签下没有验证失效的代理，先点「一键验证」';
+  }
+  const empty = $('#poolEmpty');
+  const tb = $('#poolRows');
+  if (!list.length) {
+    tb.innerHTML = '';
+    empty.textContent = poolTab === 'all'
+      ? '代理池为空，点右上角「导入」粘贴代理池内容，会自动解析地址、延时与归属地。'
+      : `当前分类（${POOL_TYPE_LABEL[poolTab] || poolTab}）下还没有代理，点「导入」添加；无协议前缀的行按导入时选择的类型归类。`;
+    empty.classList.remove('hidden');
+  } else {
+    empty.classList.add('hidden');
+    tb.innerHTML = list.map((p, i) => {
+      let stateTag = '';
+      if (p.invalid) {
+        stateTag = `<span class="pool-tag fail" title="验证未通过：${escapeHtml(p.verifyError || '')}">失效</span>`;
+      } else if (p.active) stateTag = '<span class="pool-tag cur">当前</span>';
+      else if (p.cooling) stateTag = `<span class="pool-tag fail" title="${escapeHtml(p.lastError || '')}">冷却中</span>`;
+      else if (p.fails > 0) stateTag = `<span class="pool-tag fail" title="${escapeHtml(p.lastError || '')}">失败 ${p.fails}</span>`;
+      const auth = p.user ? `<span class="pool-auth">${escapeHtml(p.user)}${p.hasPass ? ':***' : ''}</span>` : '';
+      return `<tr class="pool-row${p.active ? ' pool-row-active' : ''}${p.enabled ? '' : ' pool-row-off'}" data-id="${escapeHtml(p.id)}">
+        <td class="pool-idx">${i + 1}</td>
+        <td><div class="pool-addr" title="${escapeHtml(p.spec || '')}"><span class="pool-type-tag">${escapeHtml(p.type)}</span><span class="pool-host">${escapeHtml(p.host)}:${p.port}</span>${auth}</div></td>
+        <td class="pool-loc" title="${escapeHtml(p.label || '')}">${escapeHtml(p.label || '—')}</td>
+        <td class="pool-delay">${p.delayMs ? p.delayMs + ' ms' : '—'}</td>
+        <td class="pool-state">${stateTag || '<span class="meta">—</span>'}</td>
+        <td class="pool-switch"><input type="checkbox" class="switch sm pool-toggle" data-id="${escapeHtml(p.id)}" ${p.enabled ? 'checked' : ''} title="${p.enabled ? '点击停用' : '点击启用'}"></td>
+        <td class="pool-del"><button type="button" class="btn xs danger pool-delete" data-id="${escapeHtml(p.id)}" title="删除该代理">删</button></td>
+      </tr>`;
+    }).join('');
+  }
+  $('#poolFootMeta').textContent = `共 ${st.total || 0} 个 · 启用 ${st.enabled || 0} 个 · 当前列表 ${list.length} 个`;
+}
+
+async function poolRefresh() {
+  try {
+    const d = await api('/api/upstream/pool');
+    if (!d.ok) { toast(d.error || '读取代理池失败', true); return; }
+    poolApply(d);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function openPoolModal() {
+  $('#poolModal').classList.remove('hidden');
+  await poolRefresh();
+}
+
+async function poolConfig(patch) {
+  try {
+    const d = await api('/api/upstream/pool/config', patch);
+    if (!d.ok) { toast(d.error || '保存失败', true); return; }
+    poolApply(d);
+    toast('轮换设置已保存');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function poolVerify() {
+  const btn = $('#btnPoolVerify');
+  if (!btn || btn.disabled) return;
+  const typ = poolTab || 'all';
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '验证中…';
+  const pruneBtn = $('#btnPoolPrune');
+  if (pruneBtn) pruneBtn.disabled = true;
+  try {
+    const d = await api('/api/upstream/pool/verify', { type: typ });
+    if (!d.ok) { toast(d.error || '验证失败', true); return; }
+    poolApply(d);
+    const r = d.result || {};
+    const failPart = (r.failed || 0) > 0 ? `，失效 ${r.failed} 个（已自动停用）` : '';
+    toast(`已验证 ${r.verified ?? 0} 个：通过 ${r.passed ?? 0}${failPart}`);
+  } catch (e) { toast(e.message, true); }
+  finally {
+    btn.disabled = false;
+    btn.textContent = old;
+    if (poolState) renderPoolModal();
+  }
+}
+
+async function poolPrune() {
+  const btn = $('#btnPoolPrune');
+  if (!btn || btn.disabled) return;
+  const typ = poolTab || 'all';
+  try {
+    const d = await api('/api/upstream/pool/prune', { type: typ });
+    if (!d.ok) { toast(d.error || '删除失败', true); return; }
+    poolApply(d);
+    if ((d.removed || 0) > 0) toast(`已删除 ${d.removed} 个失效代理`);
+    else toast('当前页签下没有失效代理');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function poolBatch(enabled) {
+  const typ = poolTab || 'all';
+  try {
+    const d = await api('/api/upstream/pool/batch', { type: typ, enabled });
+    if (!d.ok) { toast(d.error || '操作失败', true); return; }
+    poolApply(d);
+    toast(`${enabled ? '已批量启用' : '已批量停用'} ${d.matched ?? 0} 个代理`);
+  } catch (e) { toast(e.message, true); }
+}
+
+function openPoolImport() {
+  $('#poolImportText').value = '';
+  $('#poolImportMsg').textContent = '';
+  $('#poolImportType').value = 'socks5';
+  $('#poolImportModal').classList.remove('hidden');
+  setTimeout(() => $('#poolImportText').focus(), 30);
+}
+
+function closePoolImport() { $('#poolImportModal').classList.add('hidden'); }
+
+async function runPoolImport() {
+  const text = $('#poolImportText').value;
+  if (!text.trim()) {
+    $('#poolImportMsg').textContent = '请先粘贴代理池内容';
+    $('#poolImportText').focus();
+    return;
+  }
+  const btn = $('#btnPoolImportRun');
+  btn.disabled = true;
+  btn.textContent = '解析中…';
+  try {
+    const d = await api('/api/upstream/pool/import', { text, defaultType: $('#poolImportType').value });
+    if (!d.ok) {
+      $('#poolImportMsg').textContent = d.error || '导入失败';
+      toast(d.error || '导入失败', true);
+      return;
+    }
+    const r = d.result || {};
+    const parts = [`新增 ${r.added || 0} 个`];
+    if (r.updated) parts.push(`更新 ${r.updated} 个`);
+    if (r.skipped) parts.push(`跳过重复 ${r.skipped} 个`);
+    if (r.ignored) parts.push(`忽略无效 ${r.ignored} 行`);
+    closePoolImport();
+    poolApply(d);
+    toast('导入完成：' + parts.join('，'));
+  } catch (e) {
+    $('#poolImportMsg').textContent = e.message;
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '解析并添加';
+  }
+}
+
 function updateProxyUI(p) {
   state.proxy = p || {};
   const running = !!state.proxy.running;
@@ -620,6 +1095,7 @@ function updateProxyUI(p) {
   if (document.activeElement !== $('#upstreamInput')) $('#upstreamInput').value = state.proxy.upstream || '';
   if (document.activeElement !== $('#proxyPort') && running) $('#proxyPort').value = state.proxy.port;
   $('#proxyHint').textContent = `127.0.0.1:${running ? state.proxy.port : 8080}`;
+  updatePoolSummary(state.proxy);
 }
 
 function renderPending(items) {
@@ -807,6 +1283,87 @@ async function loadHistory() {
     state.history = d.items || [];
     renderHistory();
   } catch (e) { toast(e.message, true); }
+}
+
+async function exportHistoryProject() {
+  try {
+    const r = await fetch('/api/history/export');
+    if (!r.ok) throw new Error('导出失败（HTTP ' + r.status + '）');
+    const blob = await r.blob();
+    const cd = r.headers.get('Content-Disposition') || '';
+    const m = /filename="?([^";]+)"?/.exec(cd);
+    const name = m ? m[1] : 'goburp-project.json';
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`已导出项目：${r.headers.get('X-History-Count') || state.history.length} 条历史`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function importHistoryProject(file) {
+  if (!file) return;
+  if (!file.size) { toast('文件是空的', true); return; }
+  if (file.size > 512 * 1024 * 1024) { toast('项目文件过大（上限 512MB）', true); return; }
+  const btn = $('#btnImportHist');
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '导入中…';
+  try {
+    const text = await file.text();
+    const r = await fetch('/api/history/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: text,
+    });
+    let d;
+    try { d = await r.json(); } catch { throw new Error('不是有效的项目文件'); }
+    if (!d.ok) throw new Error(d.error || '导入失败');
+    await loadHistory();
+    const skip = d.skipped ? `，跳过 ${d.skipped} 条（重复或无效）` : '';
+    toast(`已导入 ${d.imported} 条${skip}，当前共 ${d.total} 条`);
+  } catch (e) {
+    toast('导入失败：' + e.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+}
+
+function initHistDrop() {
+  const panel = $('#panel-history');
+  let depth = 0;
+  const hasFiles = (e) => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
+  panel.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth++;
+    panel.classList.add('dragging');
+  });
+  panel.addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  panel.addEventListener('dragleave', (e) => {
+    if (!hasFiles(e)) return;
+    depth = Math.max(0, depth - 1);
+    if (!depth) panel.classList.remove('dragging');
+  });
+  panel.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth = 0;
+    panel.classList.remove('dragging');
+    const file = e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file) importHistoryProject(file);
+  });
 }
 
 function renderHistory() {
@@ -1089,6 +1646,25 @@ function init() {
   $('#btnCopyCode').addEventListener('click', () => copyText($('#codeModal')._text, '代码已复制'));
   $('#btnCopyResp').addEventListener('click', () => copyText(currentRespText(), '已复制当前视图内容'));
 
+  // 敏感信息提取弹窗
+  $('#btnSensitive').addEventListener('click', openSensitive);
+  $('#btnCloseSens').addEventListener('click', closeSensitive);
+  $('#sensModal').addEventListener('click', (e) => { if (e.target.id === 'sensModal') closeSensitive(); });
+  $('#btnCopySens').addEventListener('click', () => copyText($('#sensModal')._json || '', '敏感信息 JSON 已复制'));
+  $('#sensTabs').addEventListener('click', (e) => {
+    const b = e.target.closest('.sens-tab');
+    if (!b) return;
+    sensState.tab = b.dataset.tab;
+    sensRenderTabs();
+    sensRenderRows();
+  });
+  let sensSearchTimer = null;
+  $('#sensSearch').addEventListener('input', (e) => {
+    clearTimeout(sensSearchTimer);
+    const v = e.target.value;
+    sensSearchTimer = setTimeout(() => { sensState.q = v; sensRenderRows(); }, 120);
+  });
+
   $('#urlBox').addEventListener('keydown', async (e) => {
     if (e.key !== 'Enter') return;
     const url = e.target.value.trim();
@@ -1159,8 +1735,61 @@ function init() {
     upTimer = setTimeout(async () => {
       const d = await api('/api/proxy/config', { upstream: $('#upstreamInput').value });
       state.proxy = d.proxy;
+      updatePoolSummary(state.proxy);
     }, 500);
   });
+
+  // 上游代理池
+  $('#btnProxyPool').addEventListener('click', openPoolModal);
+  $('#btnPoolClose').addEventListener('click', () => $('#poolModal').classList.add('hidden'));
+  $('#poolModal').addEventListener('click', (e) => { if (e.target.id === 'poolModal') $('#poolModal').classList.add('hidden'); });
+  $('#btnPoolRefresh').addEventListener('click', poolRefresh);
+  $('#poolMode').addEventListener('change', () => {
+    poolSyncModeUI();
+    poolConfig({ mode: $('#poolMode').value });
+  });
+  $('#poolEvery').addEventListener('change', () => {
+    let v = parseInt($('#poolEvery').value, 10);
+    if (!Number.isFinite(v) || v < 1) v = 1;
+    if (v > 9999) v = 9999;
+    $('#poolEvery').value = v;
+    if ($('#poolMode').value === 'rotate') poolConfig({ every: v });
+  });
+  $('#btnPoolVerify').addEventListener('click', poolVerify);
+  $('#btnPoolPrune').addEventListener('click', poolPrune);
+  $('#btnPoolBatchOn').addEventListener('click', () => poolBatch(true));
+  $('#btnPoolBatchOff').addEventListener('click', () => poolBatch(false));
+  $('#poolTabs').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ptab]');
+    if (!b) return;
+    poolTab = b.dataset.ptab;
+    renderPoolModal();
+  });
+  $('#poolRows').addEventListener('change', async (e) => {
+    const cb = e.target.closest('.pool-toggle');
+    if (!cb) return;
+    const id = cb.dataset.id;
+    const enabled = cb.checked;
+    try {
+      const d = await api('/api/upstream/pool/toggle', { id, enabled });
+      if (!d.ok) { cb.checked = !enabled; toast(d.error || '操作失败', true); return; }
+      poolApply(d);
+    } catch (err) { cb.checked = !enabled; toast(err.message, true); }
+  });
+  $('#poolRows').addEventListener('click', async (e) => {
+    const b = e.target.closest('.pool-delete');
+    if (!b) return;
+    try {
+      const d = await api('/api/upstream/pool/delete', { id: b.dataset.id });
+      if (!d.ok) { toast(d.error || '删除失败', true); return; }
+      poolApply(d);
+      toast('已删除该代理');
+    } catch (err) { toast(err.message, true); }
+  });
+  $('#btnPoolImport').addEventListener('click', openPoolImport);
+  $('#btnPoolImportCancel').addEventListener('click', closePoolImport);
+  $('#btnPoolImportRun').addEventListener('click', runPoolImport);
+  $('#poolImportModal').addEventListener('click', (e) => { if (e.target.id === 'poolImportModal') closePoolImport(); });
 
   $('#btnForward').addEventListener('click', () => resolvePending('forward'));
   $('#btnDrop').addEventListener('click', () => resolvePending('drop'));
@@ -1219,6 +1848,14 @@ function init() {
 
   // History
   $('#btnRefreshHist').addEventListener('click', loadHistory);
+  $('#btnExportHist').addEventListener('click', exportHistoryProject);
+  $('#btnImportHist').addEventListener('click', () => $('#histImportFile').click());
+  $('#histImportFile').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (f) importHistoryProject(f);
+  });
+  initHistDrop();
   $('#btnClearHist').addEventListener('click', async () => {
     await api('/api/history/clear', {});
     loadHistory();

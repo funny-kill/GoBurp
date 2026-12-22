@@ -114,19 +114,33 @@ func (p *Proxy) State() map[string]any {
 	kw, _ := p.keyword.Load().(string)
 	up, _ := p.upstream.Load().(string)
 	return map[string]any{
-		"running":   p.running,
-		"addr":      p.addr,
-		"port":      p.port,
-		"lan":       p.lan,
-		"intercept": p.interceptOn.Load(),
-		"keyword":   kw,
-		"upstream":  up,
+		"running":           p.running,
+		"addr":              p.addr,
+		"port":              p.port,
+		"lan":               p.lan,
+		"intercept":         p.interceptOn.Load(),
+		"keyword":           kw,
+		"upstream":          up,
+		"effectiveUpstream": p.EffectiveUpstream(),
+		"pool":              appPool.Summary(),
 	}
 }
 
 func (p *Proxy) SetIntercept(on bool) { p.interceptOn.Store(on) }
 func (p *Proxy) SetKeyword(kw string) { p.keyword.Store(kw) }
 func (p *Proxy) SetUpstream(u string) { p.upstream.Store(u) }
+
+// EffectiveUpstream 返回实际使用的上游来源：
+// 手动填写了上游地址时优先单条；否则代理池里有启用的代理就返回池标记。
+func (p *Proxy) EffectiveUpstream() string {
+	if v, ok := p.upstream.Load().(string); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	if appPool != nil && appPool.EnabledCount() > 0 {
+		return upstreamPoolMarker
+	}
+	return ""
+}
 
 // ---------------- 连接处理 ----------------
 
@@ -415,14 +429,14 @@ func (p *Proxy) forward(raw []byte, scheme, hostport string) ([]byte, error) {
 		}
 	}
 	addr, sni := ensurePort(scheme, hostport)
-	up, _ := p.upstream.Load().(string)
-	conn, err := dialTarget(scheme, addr, sni, 30*time.Second, up)
+	up := p.EffectiveUpstream()
+	conn, upProxy, err := dialTarget(scheme, addr, sni, 30*time.Second, up)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(60 * time.Second))
-	if _, err := conn.Write(raw); err != nil {
+	if _, err := conn.Write(adaptRequestForUpstream(raw, scheme, hostport, upProxy)); err != nil {
 		return nil, err
 	}
 	resp, err := readMessage(bufio.NewReaderSize(conn, 32*1024), strings.EqualFold(m.Method, "HEAD"))

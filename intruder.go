@@ -520,9 +520,7 @@ func (j *IntrJob) fire(ctx context.Context, c combo) {
 	raw := j.Tpl.apply(c.fills)
 	up := j.Req.Upstream
 	if up == "" {
-		if v, ok := appProxy.upstream.Load().(string); ok {
-			up = v
-		}
+		up = appProxy.EffectiveUpstream()
 	}
 	res := DoRequest([]byte(raw), j.Req.Scheme, time.Duration(j.Req.Timeout)*time.Second, up, j.Req.ConnectTo)
 
